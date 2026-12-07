@@ -1,0 +1,10 @@
+{
+  "name": "CloverOneBot11",
+  "version": "@PROJECT_VERSION@",
+  "description": "C++23 OneBot v11 protocol adapter",
+  "author": "CloverNT",
+  "type": "native",
+  "entry": "@PLUGIN_ENTRY@",
+  "platform": "@PLUGIN_PLATFORM@",
+  "environments": ["desktop", "headless"]
+}
