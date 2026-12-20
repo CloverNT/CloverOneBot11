@@ -17,6 +17,75 @@
 
 #if defined(_WIN32)
     #include <windows.h>
+#else
+    #include <CloverNT/Runtime/Kernel.h>
+
+extern "C" {
+
+    #define CLOVER_OB11_TEST_HOST_EXPORT __attribute__((visibility("default"), used))
+
+CLOVER_OB11_TEST_HOST_EXPORT CloverHook CloverHookInline(CloverAddress, void*, int32_t, void** outOriginal) {
+    if (outOriginal != nullptr) {
+        *outOriginal = nullptr;
+    }
+    return 0;
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT CloverHook
+CloverHookImport(const char*, const char*, const char*, void*, int32_t, void** outOriginal) {
+    if (outOriginal != nullptr) {
+        *outOriginal = nullptr;
+    }
+    return 0;
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT CloverBool CloverHookRemove(CloverHook) {
+    return 0;
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT CloverAddress CloverResolveHookTarget(CloverAddress addr) {
+    return addr;
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT CloverAddress CloverModuleBase(const char*) {
+    return 0;
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT size_t CloverModuleSize(const char*) {
+    return 0;
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT void CloverLogWrite(CloverLogLevel, const char*, const char*) {}
+
+CLOVER_OB11_TEST_HOST_EXPORT void CloverConsoleEmit(const char*) {}
+
+CLOVER_OB11_TEST_HOST_EXPORT CloverSubscription CloverDllLoadSubscribe(CloverDllLoadCallback, void*) {
+    return 1;
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT void CloverDllLoadUnsubscribe(CloverSubscription) {}
+
+CLOVER_OB11_TEST_HOST_EXPORT CloverSubscription CloverEventSubscribe(const char*, CloverEventCallback, void*) {
+    return 1;
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT void CloverEventUnsubscribe(CloverSubscription) {}
+
+CLOVER_OB11_TEST_HOST_EXPORT void CloverEventEmit(CloverEvent*) {}
+
+CLOVER_OB11_TEST_HOST_EXPORT const char* CloverPluginsDirectory() {
+    return "";
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT const char* CloverQQVersion() {
+    return "0.0.0";
+}
+
+CLOVER_OB11_TEST_HOST_EXPORT const char* CloverSelfVersion() {
+    return "0.0.0";
+}
+
+} // extern "C"
 #endif
 
 #include <algorithm>

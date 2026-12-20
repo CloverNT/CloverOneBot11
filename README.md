@@ -1,6 +1,6 @@
 # CloverOneBot11
 
-Onebot v11 (OB11) protocol plugin for CloverNT.
+OneBot v11 (OB11) protocol plugin for CloverNT (Windows / Linux / macOS, `x64` & `arm64`).
 
 ---
 
@@ -348,7 +348,7 @@ Path: `<CloverRoot>/config/CloverOneBot11/config.json`
 
 ## Build & Deploy
 
-Requires **Clang 22+** (`clang-cl` on Windows), **CMake 4.0+**, and **Ninja**.
+Requires **CMake 4.0+**, **Ninja**, and **Clang** (`clang-cl` 22+ on Windows, `clang` 22+ on Linux, AppleClang / `clang` on macOS).
 
 ```bash
 # Windows
@@ -357,6 +357,10 @@ cmake --build build
 
 # Linux
 cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang-22 -D CMAKE_CXX_COMPILER=clang++-22
+cmake --build build
+
+# macOS (arm64 or x86_64)
+cmake -S . -B build -G Ninja -D CMAKE_BUILD_TYPE=Release -D CMAKE_C_COMPILER=clang -D CMAKE_CXX_COMPILER=clang++ -D CMAKE_OSX_ARCHITECTURES=arm64
 cmake --build build
 ```
 

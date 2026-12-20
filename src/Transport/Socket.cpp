@@ -77,13 +77,20 @@ namespace {
 #endif
     }
 
-    void enableTcpNoDelay(const TcpSocket::NativeHandle raw) noexcept {
+    void configureStreamSocket(const TcpSocket::NativeHandle raw) noexcept {
         const int flag = 1;
 #if defined(CloverNT_SYSTEM_WINDOWS)
         (void) ::setsockopt(
                 toNative(raw), IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&flag), sizeof(flag));
 #else
-        (void) ::setsockopt(toNative(raw), IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag));
+        const int fd = toNative(raw);
+        if (fd < 0) {
+            return;
+        }
+        (void) ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag));
+    #if defined(SO_NOSIGPIPE)
+        (void) ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &flag, sizeof(flag));
+    #endif
 #endif
     }
 
@@ -234,6 +241,9 @@ TcpSocket::TcpSocket() noexcept {
 
 TcpSocket::TcpSocket(const NativeHandle handle) noexcept : mHandle(handle) {
     ensureSocketSubsystem();
+    if (handle != kInvalidHandle) {
+        configureStreamSocket(handle);
+    }
 }
 
 TcpSocket::~TcpSocket() {
@@ -319,6 +329,9 @@ bool TcpSocket::bindAndListen(const std::string_view host, const std::uint16_t p
         }
         const int reuse = 1;
         (void) ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+#if defined(SO_NOSIGPIPE)
+        (void) ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &reuse, sizeof(reuse));
+#endif
         if (::bind(fd, rp->ai_addr, rp->ai_addrlen) == 0 && ::listen(fd, backlog) == 0) {
             boundHandle = fromNative(fd);
             break;
@@ -350,7 +363,7 @@ auto TcpSocket::accept(const int timeoutMs) -> std::optional<TcpSocket> {
         return std::nullopt;
     }
     const auto nh = fromNative(client);
-    enableTcpNoDelay(nh);
+    configureStreamSocket(nh);
     return TcpSocket{nh};
 #else
     if (pollSocket(raw, POLLIN, timeoutMs) <= 0) {
@@ -361,7 +374,7 @@ auto TcpSocket::accept(const int timeoutMs) -> std::optional<TcpSocket> {
         return std::nullopt;
     }
     const auto nh = fromNative(client);
-    enableTcpNoDelay(nh);
+    configureStreamSocket(nh);
     return TcpSocket{nh};
 #endif
 }
@@ -397,7 +410,7 @@ bool TcpSocket::connect(const std::string_view host, const std::uint16_t port, c
             int soLen = sizeof(soErr);
             if (::getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &soLen) == 0 && soErr == 0) {
                 (void) setNonBlocking(nh, false);
-                enableTcpNoDelay(nh);
+                configureStreamSocket(nh);
                 connectedHandle = nh;
                 break;
             }
@@ -416,7 +429,7 @@ bool TcpSocket::connect(const std::string_view host, const std::uint16_t port, c
             socklen_t soLen = sizeof(soErr);
             if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soLen) == 0 && soErr == 0) {
                 (void) setNonBlocking(nh, false);
-                enableTcpNoDelay(nh);
+                configureStreamSocket(nh);
                 connectedHandle = nh;
                 break;
             }
@@ -504,7 +517,12 @@ bool TcpSocket::sendAll(const std::span<const std::uint8_t> data, const int time
         if (timeoutMs >= 0 && pollSocket(raw, POLLOUT, timeoutMs) <= 0) {
             return false;
         }
-        const ssize_t n = ::send(toNative(raw), data.data() + sentTotal, data.size() - sentTotal, MSG_NOSIGNAL);
+    #if defined(MSG_NOSIGNAL)
+        constexpr int kSendFlags = MSG_NOSIGNAL;
+    #else
+        constexpr int kSendFlags = 0;
+    #endif
+        const ssize_t n = ::send(toNative(raw), data.data() + sentTotal, data.size() - sentTotal, kSendFlags);
         if (n <= 0) {
             if (n < 0 && errno == EINTR) {
                 continue;
