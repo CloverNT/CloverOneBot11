@@ -1,8 +1,8 @@
 #pragma once
 
-#include <CloverNT/API/Nt/MessageBuilder.hpp>
-#include <CloverNT/API/Nt/Segments.hpp>
-#include <CloverNT/API/Nt/Types.hpp>
+#include <CloverNT/Nt/MessageBuilder.hpp>
+#include <CloverNT/Nt/Segments.hpp>
+#include <CloverNT/Nt/Types.hpp>
 #include <CloverOneBot11/Protocol/CqCode.hpp>
 
 #include <nlohmann/json.hpp>

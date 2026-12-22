@@ -394,9 +394,8 @@ void registerRequestAndFileActions(ActionContext& ctx) {
 
     ctx.reg("get_record", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {
         const ParamReader p{params};
-        const auto        file      = p.reqStrAny({"file", "file_id"});
-        const auto        outFormat = p.str("out_format", "mp3");
-        const auto        info      = unwrapNt(c.nt().file().getRecordInfo(file, outFormat).get(), "get_record");
+        const auto        file = p.reqStrAny({"file", "file_id"});
+        const auto        info = unwrapNt(c.nt().file().getRecordInfo(file).get(), "get_record");
         return formatMediaResourceJson(info, c.router.mediaFormatOptions(), p.flag("base64", false), false);
     });
 
@@ -447,7 +446,7 @@ void registerRequestAndFileActions(ActionContext& ctx) {
         }
 
         if (!resolved) {
-            if (auto byRec = c.nt().file().getRecordInfo(fileId, "").get()) {
+            if (auto byRec = c.nt().file().getRecordInfo(fileId).get()) {
                 resolved = std::move(*byRec);
             }
         }

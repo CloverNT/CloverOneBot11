@@ -43,13 +43,18 @@ option(CLOVER_OB11_BUILD_TESTS "Build CloverOneBot11 unit and protocol tests" OF
 
 set(CLOVERCORE_BUILD_DIR "" CACHE PATH "Optional path to a prebuilt local CloverCore build directory")
 set(CLOVERCORE_SOURCE_DIR "E:/CloverCore" CACHE PATH "Path to local CloverCore source root (used when CLOVERCORE_BUILD_DIR is set)")
-set(CLOVERLOADER_SDK_INCLUDE_DIR "E:/CloverLoader/build/ci-stage/sdk/include" CACHE PATH "Path to local CloverLoader SDK headers")
+set(CLOVERLOADER_SDK_INCLUDE_DIR "" CACHE PATH "Optional path to local CloverLoader SDK headers (used by non-Windows tests with prebuilt CloverCore)")
 
 set(_USE_PREBUILT_CLOVERCORE FALSE)
 if (NOT "${CLOVERCORE_BUILD_DIR}" STREQUAL "")
     find_library(CLOVERCORE_LIBRARY
-        NAMES CloverCore
-        PATHS "${CLOVERCORE_BUILD_DIR}" "${CLOVERCORE_BUILD_DIR}/Release" "${CLOVERCORE_BUILD_DIR}/Debug"
+        NAMES CloverCore CloverCore.so CloverCore.dylib
+        PATHS
+            "${CLOVERCORE_BUILD_DIR}/src"
+            "${CLOVERCORE_BUILD_DIR}/dist/CloverCore"
+            "${CLOVERCORE_BUILD_DIR}"
+            "${CLOVERCORE_BUILD_DIR}/Release"
+            "${CLOVERCORE_BUILD_DIR}/Debug"
         NO_DEFAULT_PATH
     )
     if (NOT CLOVERCORE_LIBRARY)
@@ -59,6 +64,13 @@ if (NOT "${CLOVERCORE_BUILD_DIR}" STREQUAL "")
         message(FATAL_ERROR "CloverCore headers not found at ${CLOVERCORE_SOURCE_DIR}/include")
     endif ()
     set(_USE_PREBUILT_CLOVERCORE TRUE)
+
+    include("${CLOVERCORE_SOURCE_DIR}/cmake/Version.cmake")
+    include("${CLOVERCORE_SOURCE_DIR}/cmake/Platform.cmake")
+    include("${CLOVERCORE_SOURCE_DIR}/cmake/CompilerOptions.cmake")
+    set(LIBCXX_GITHUB_REPO "CloverNT/libcxx-build")
+    set(LIBCXX_ABI_NAMESPACE "__Cr")
+    include("${CLOVERCORE_SOURCE_DIR}/cmake/Libc++.cmake")
 else ()
     include(FetchContent)
     set(CLOVERNT_GENERATE_DTS OFF CACHE BOOL "" FORCE)
@@ -73,24 +85,13 @@ else ()
     set(CLOVERCORE_SOURCE_DIR "${clovercore_SOURCE_DIR}")
 endif ()
 
-set(LIBCXX_GITHUB_REPO "CloverNT/libcxx-build")
-set(LIBCXX_ABI_NAMESPACE "__Cr")
-include("${CLOVERCORE_SOURCE_DIR}/cmake/Libc++.cmake")
-use_libcxx_globally()
-
-if (WIN32 AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
-        AND NOT EXISTS "${LIBCXX_ROOT}/include/c++/v1/generator")
-    file(WRITE "${CMAKE_BINARY_DIR}/_libcxx_guard/generator" "// \n")
-    include_directories(SYSTEM "${CMAKE_BINARY_DIR}/_libcxx_guard")
-endif ()
-
 add_library(clover_ob11_json INTERFACE)
 if (TARGET nlohmann_json::nlohmann_json)
     target_link_libraries(clover_ob11_json INTERFACE nlohmann_json::nlohmann_json)
 else ()
     set(LOCAL_NLOHMANN_JSON_INCLUDE "${CLOVERCORE_BUILD_DIR}/_deps/nlohmann_json-src/include")
     if (NOT EXISTS "${LOCAL_NLOHMANN_JSON_INCLUDE}/nlohmann/json.hpp")
-        set(LOCAL_NLOHMANN_JSON_INCLUDE "E:/CloverCore/build/headless-verify/_deps/nlohmann_json-src/include")
+        set(LOCAL_NLOHMANN_JSON_INCLUDE "${CLOVERCORE_SOURCE_DIR}/build/Release/_deps/nlohmann_json-src/include")
     endif ()
     if (EXISTS "${LOCAL_NLOHMANN_JSON_INCLUDE}/nlohmann/json.hpp")
         target_include_directories(clover_ob11_json SYSTEM INTERFACE "${LOCAL_NLOHMANN_JSON_INCLUDE}")
@@ -107,47 +108,20 @@ else ()
 endif ()
 
 add_library(clover_ob11_compile_opts INTERFACE)
+target_link_libraries(clover_ob11_compile_opts INTERFACE CloverNT::CompileOptions)
 target_compile_definitions(clover_ob11_compile_opts INTERFACE
     CLOVER_OB11_VERSION="${PROJECT_VERSION}"
 )
 
 if (WIN32)
     target_compile_definitions(clover_ob11_compile_opts INTERFACE
-        WIN32_LEAN_AND_MEAN
-        NOMINMAX
         _CRT_SECURE_NO_WARNINGS
     )
 endif ()
 
-if (_USE_PREBUILT_CLOVERCORE)
-    if (WIN32)
-        target_compile_definitions(clover_ob11_compile_opts INTERFACE CloverNT_SYSTEM_WINDOWS)
-    elseif (APPLE)
-        target_compile_definitions(clover_ob11_compile_opts INTERFACE CloverNT_SYSTEM_MACOS CloverNT_SYSTEM_POSIX)
-    else ()
-        target_compile_definitions(clover_ob11_compile_opts INTERFACE CloverNT_SYSTEM_LINUX CloverNT_SYSTEM_POSIX)
-    endif ()
-
-    set(_ob11_arch_raw "${CMAKE_SYSTEM_PROCESSOR}")
-    if (APPLE AND CMAKE_OSX_ARCHITECTURES)
-        list(GET CMAKE_OSX_ARCHITECTURES 0 _ob11_arch_raw)
-    elseif (CMAKE_GENERATOR_PLATFORM)
-        set(_ob11_arch_raw "${CMAKE_GENERATOR_PLATFORM}")
-    endif ()
-    if (_ob11_arch_raw MATCHES "ARM64|arm64|aarch64")
-        target_compile_definitions(clover_ob11_compile_opts INTERFACE CloverNT_ARCH_ARM64)
-    else ()
-        target_compile_definitions(clover_ob11_compile_opts INTERFACE CloverNT_ARCH_X64)
-    endif ()
-endif ()
-
-if (CLOVER_RUNTIME_MODE STREQUAL "headless")
-    target_compile_definitions(clover_ob11_compile_opts INTERFACE CloverNT_HEADLESS_MODE=1)
-endif ()
-
 if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     target_compile_options(clover_ob11_compile_opts INTERFACE
-        /utf-8 /Zc:__cplusplus /EHsc /W3 /wd4251 /wd4275 /wd4297
+        /W3 /wd4251 /wd4275 /wd4297
     )
 else ()
     target_compile_options(clover_ob11_compile_opts INTERFACE -Wall -Wextra)
@@ -198,30 +172,41 @@ set_target_properties(CloverOneBot11Core PROPERTIES
 )
 target_include_directories(CloverOneBot11Core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(CloverOneBot11Core PUBLIC clover_ob11_compile_opts clover_ob11_json)
+target_use_libcxx(CloverOneBot11Core)
 
 if (_USE_PREBUILT_CLOVERCORE)
     target_include_directories(CloverOneBot11Core SYSTEM PUBLIC "${CLOVERCORE_SOURCE_DIR}/include")
-    if (EXISTS "${CLOVERLOADER_SDK_INCLUDE_DIR}")
-        target_include_directories(CloverOneBot11Core SYSTEM PUBLIC "${CLOVERLOADER_SDK_INCLUDE_DIR}")
+    set(_ob11_loader_sdk_inc "${CLOVERLOADER_SDK_INCLUDE_DIR}")
+    if ("${_ob11_loader_sdk_inc}" STREQUAL "" OR NOT EXISTS "${_ob11_loader_sdk_inc}/CloverNT/Runtime/Nt.h")
+        foreach (_cand IN ITEMS
+            "${CLOVERCORE_BUILD_DIR}/_deps/cloverloadersdk-src/include"
+            "E:/CloverLoader-Release/include"
+            "E:/CloverLoader/build/ci-stage/sdk/include")
+            if (EXISTS "${_cand}/CloverNT/Runtime/Nt.h")
+                set(_ob11_loader_sdk_inc "${_cand}")
+                break()
+            endif ()
+        endforeach ()
+    endif ()
+    if (EXISTS "${_ob11_loader_sdk_inc}/CloverNT/Runtime/Nt.h")
+        target_include_directories(CloverOneBot11Core SYSTEM PUBLIC "${_ob11_loader_sdk_inc}")
+    else ()
+        message(FATAL_ERROR "CloverLoader SDK headers (CloverNT/Runtime/Nt.h) not found; set CLOVERLOADER_SDK_INCLUDE_DIR")
     endif ()
     if (WIN32)
         target_link_libraries(CloverOneBot11Core PUBLIC "${CLOVERCORE_LIBRARY}")
     endif ()
 else ()
     if (WIN32)
-        target_link_libraries(CloverOneBot11Core PUBLIC CloverCore CloverNT::Runtime)
+        target_link_libraries(CloverOneBot11Core PUBLIC CloverNT::Core)
     else ()
-        target_include_directories(CloverOneBot11Core PUBLIC
-            $<TARGET_PROPERTY:CloverCore,INTERFACE_INCLUDE_DIRECTORIES>
-        )
         target_include_directories(CloverOneBot11Core SYSTEM PUBLIC
-            $<TARGET_PROPERTY:CloverNT::Runtime,INTERFACE_INCLUDE_DIRECTORIES>
-        )
-        target_compile_definitions(CloverOneBot11Core PUBLIC
-            $<TARGET_PROPERTY:CloverCore,INTERFACE_COMPILE_DEFINITIONS>
-            $<TARGET_PROPERTY:CloverNT::Runtime,INTERFACE_COMPILE_DEFINITIONS>
+            $<TARGET_PROPERTY:CloverNT::Core,INTERFACE_INCLUDE_DIRECTORIES>
         )
     endif ()
+    target_include_directories(CloverOneBot11Core SYSTEM PUBLIC
+        $<TARGET_PROPERTY:CloverNT::Runtime,INTERFACE_INCLUDE_DIRECTORIES>
+    )
 endif ()
 
 if (WIN32)
@@ -240,6 +225,7 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
     BUILD_WITH_INSTALL_RPATH ON
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE CloverOneBot11Core)
+target_use_libcxx(${PROJECT_NAME})
 if (APPLE)
     set_target_properties(${PROJECT_NAME} PROPERTIES
         BUILD_RPATH "@loader_path"
@@ -303,19 +289,23 @@ if (CLOVER_OB11_BUILD_TESTS)
         FetchContent_MakeAvailable(googletest)
     endif ()
     foreach (_gt_tgt IN ITEMS gtest gtest_main gmock gmock_main)
-        if (TARGET ${_gt_tgt} AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-            target_compile_options(${_gt_tgt} PRIVATE /WX-)
+        if (TARGET ${_gt_tgt})
+            target_use_libcxx(${_gt_tgt})
+            if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+                target_compile_options(${_gt_tgt} PRIVATE /WX-)
+            endif ()
         endif ()
     endforeach ()
 
     add_executable(CloverOneBot11Tests tests/OneBot11Tests.cpp)
     target_link_libraries(CloverOneBot11Tests PRIVATE CloverOneBot11Core GTest::gtest_main)
+    target_use_libcxx(CloverOneBot11Tests)
     if (NOT WIN32)
         set_target_properties(CloverOneBot11Tests PROPERTIES ENABLE_EXPORTS ON)
         if (_USE_PREBUILT_CLOVERCORE)
             target_link_libraries(CloverOneBot11Tests PRIVATE "${CLOVERCORE_LIBRARY}")
         else ()
-            target_link_libraries(CloverOneBot11Tests PRIVATE CloverCore)
+            target_link_libraries(CloverOneBot11Tests PRIVATE CloverNT::Core)
         endif ()
     endif ()
 
@@ -340,13 +330,25 @@ if (CLOVER_OB11_BUILD_TESTS)
             )
         endif ()
     elseif (WIN32)
-        if (_USE_PREBUILT_CLOVERCORE AND EXISTS "${CLOVERCORE_BUILD_DIR}/CloverCore.dll")
-            add_custom_command(TARGET CloverOneBot11Tests POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${CLOVERCORE_BUILD_DIR}/CloverCore.dll"
-                    "$<TARGET_FILE_DIR:CloverOneBot11Tests>/"
-                VERBATIM
-            )
+        if (_USE_PREBUILT_CLOVERCORE)
+            set(_ob11_core_dll "")
+            foreach (_cand IN ITEMS
+                "${CLOVERCORE_BUILD_DIR}/src/CloverCore.dll"
+                "${CLOVERCORE_BUILD_DIR}/dist/CloverCore/CloverCore.dll"
+                "${CLOVERCORE_BUILD_DIR}/CloverCore.dll")
+                if (EXISTS "${_cand}")
+                    set(_ob11_core_dll "${_cand}")
+                    break()
+                endif ()
+            endforeach ()
+            if (EXISTS "${_ob11_core_dll}")
+                add_custom_command(TARGET CloverOneBot11Tests POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${_ob11_core_dll}"
+                        "$<TARGET_FILE_DIR:CloverOneBot11Tests>/"
+                    VERBATIM
+                )
+            endif ()
         elseif (TARGET CloverCore)
             add_custom_command(TARGET CloverOneBot11Tests POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -357,7 +359,11 @@ if (CLOVER_OB11_BUILD_TESTS)
         endif ()
 
         if (CLOVER_RUNTIME_MODE STREQUAL "headless")
-            set(CLOVERLOADER_RUNTIME_DIR "E:/CloverLoader/build/ci-win-headless" CACHE PATH "Path to built CloverLoader runtime directory")
+            set(_ob11_default_loader_dir "E:/CloverLoader/build/Release-Headless")
+            if (NOT EXISTS "${_ob11_default_loader_dir}/CloverLoader.dll")
+                set(_ob11_default_loader_dir "E:/CloverLoader/build/ci-win-headless")
+            endif ()
+            set(CLOVERLOADER_RUNTIME_DIR "${_ob11_default_loader_dir}" CACHE PATH "Path to built CloverLoader runtime directory")
             set(LOCAL_LOADER_DLL "${CLOVERLOADER_RUNTIME_DIR}/CloverLoader.dll")
             if (_USE_PREBUILT_CLOVERCORE AND EXISTS "${CLOVERCORE_BUILD_DIR}/libnode.dll")
                 set(LOCAL_LIBNODE_DLL "${CLOVERCORE_BUILD_DIR}/libnode.dll")
@@ -365,7 +371,11 @@ if (CLOVER_OB11_BUILD_TESTS)
                 set(LOCAL_LIBNODE_DLL "${CLOVERLOADER_RUNTIME_DIR}/libnode.dll")
             endif ()
         else ()
-            set(CLOVERLOADER_RUNTIME_DIR "E:/CloverLoader/build/ci-win-desktop" CACHE PATH "Path to built CloverLoader runtime directory")
+            set(_ob11_default_loader_dir "E:/CloverLoader/build/Release")
+            if (NOT EXISTS "${_ob11_default_loader_dir}/CloverLoader.dll")
+                set(_ob11_default_loader_dir "E:/CloverLoader/build/ci-win-desktop")
+            endif ()
+            set(CLOVERLOADER_RUNTIME_DIR "${_ob11_default_loader_dir}" CACHE PATH "Path to built CloverLoader runtime directory")
             set(LOCAL_LOADER_DLL "${CLOVERLOADER_RUNTIME_DIR}/CloverLoader.dll")
             set(LOCAL_LIBNODE_DLL "")
         endif ()

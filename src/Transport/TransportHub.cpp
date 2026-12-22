@@ -1,4 +1,4 @@
-#include <CloverNT/API/Nt/Services.hpp>
+#include <CloverNT/Nt/Services.hpp>
 #include <CloverOneBot11/Protocol/EventSerializer.hpp>
 #include <CloverOneBot11/Transport/TransportHub.hpp>
 
@@ -371,7 +371,7 @@ void TransportHub::eventWorkerLoop() {
         } else if (auto* pendingFile = std::get_if<PendingFriendFileEvent>(&job)) {
             std::string resolvedUrl;
             try {
-                auto& nt = CloverNT::Nt::client();
+                auto& nt = CloverNT::Nt::Client();
                 if (nt.isReady() && !pendingFile->ev.fileId.empty()) {
                     if (auto urlRes = nt.file()
                                               .getPrivateFileUrl(pendingFile->ev.userUin,
@@ -431,7 +431,7 @@ void TransportHub::heartbeatLoop(const std::stop_token& stopToken) {
             if (!statusQueried) {
                 statusQueried = true;
                 try {
-                    status = CloverNT::Nt::client().system().getStatus();
+                    status = CloverNT::Nt::Client().system().getStatus();
                 } catch (...) {}
             }
             return status;

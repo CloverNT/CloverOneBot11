@@ -116,6 +116,44 @@ jobs:
       - name: Build
         run: cmake --build build
 
+      - name: Verify unified binary imports (Windows)
+        if: matrix.target.os == 'windows'
+        shell: pwsh
+        run: |
+          $imports = llvm-readobj --coff-imports "build/dist/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.dll" | Out-String
+          foreach ($forbidden in @('CloverLoader.dll', 'QQNT.dll', 'QQ.exe', 'libnode.dll')) {
+            if ($imports -match [regex]::Escape($forbidden)) {
+              Write-Error "Unexpected host-mode-specific import found in ${{ env.PLUGIN_NAME }}.dll: $forbidden"
+              exit 1
+            }
+          }
+          if ($imports -notmatch 'CloverCore\.dll') {
+            Write-Error "Expected CloverCore.dll import not found in ${{ env.PLUGIN_NAME }}.dll"
+            exit 1
+          }
+
+      - name: Verify unified binary symbols (Linux)
+        if: matrix.target.os == 'linux'
+        run: |
+          undef="$(nm -Du "build/dist/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.so")"
+          for sym in CloverQQVersion CloverSelfVersion CloverPluginsDirectory; do
+            if grep -qw "$sym" <<< "$undef"; then
+              echo "Unexpected direct CloverLoader symbol import in ${{ env.PLUGIN_NAME }}.so: $sym" >&2
+              exit 1
+            fi
+          done
+
+      - name: Verify unified binary symbols (macOS)
+        if: matrix.target.os == 'macos'
+        run: |
+          undef="$(nm -u "build/dist/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.dylib")"
+          for sym in CloverQQVersion _CloverQQVersion CloverSelfVersion _CloverSelfVersion CloverPluginsDirectory _CloverPluginsDirectory; do
+            if grep -qw "$sym" <<< "$undef"; then
+              echo "Unexpected direct CloverLoader symbol import in ${{ env.PLUGIN_NAME }}.dylib: $sym" >&2
+              exit 1
+            fi
+          done
+
       - name: Strip (Linux)
         if: matrix.target.os == 'linux'
         run: strip --strip-unneeded "build/dist/${{ env.PLUGIN_NAME }}/${{ env.PLUGIN_NAME }}.so"

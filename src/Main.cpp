@@ -1,4 +1,5 @@
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
+#include <CloverNT/API/Nt.hpp>
 #include <CloverNT/API/Plugin/RegisterHelper.hpp>
 #include <CloverOneBot11/Plugin.hpp>
 #include <CloverOneBot11/Protocol/EventSerializer.hpp>
@@ -86,8 +87,8 @@ bool OneBot11Plugin::load() {
 
     bool alreadyReady = false;
     try {
-        alreadyReady  = nt().isReady();
-        const auto st = nt().system().getStatus();
+        alreadyReady  = CloverNT::Nt::Client().isReady();
+        const auto st = CloverNT::Nt::Client().system().getStatus();
         if (st.selfUin > 0) {
             mState->cachedSelfId.store(st.selfUin, std::memory_order_release);
             mState->hub->router().setSelfIdHint(st.selfUin);
@@ -201,7 +202,7 @@ void OneBot11Plugin::reloadLoop(const std::stop_token& stopToken) {
         bool shouldStart = wasStarted;
         if (!shouldStart) {
             try {
-                shouldStart = nt().isReady();
+                shouldStart = CloverNT::Nt::Client().isReady();
             } catch (...) {}
         }
         if (shouldStart && mState->hub->start()) {
@@ -221,6 +222,7 @@ bool OneBot11Plugin::unload() {
         return true;
     }
     try {
+        mState->bridgeHandles.clear();
         mState->subscriptions.clear();
         mState->reloadWorker.request_stop();
         mState->reloadCv.notify_all();
@@ -247,7 +249,13 @@ bool OneBot11Plugin::unload() {
 }
 
 void OneBot11Plugin::exposeBridgeEndpoints() {
-    (void) bridge().handle(
+    auto addHandle = [this](CloverNT::Expected<CloverNT::Bridge::ScopedHandle>&& res) {
+        if (res && mState) {
+            mState->bridgeHandles.push_back(std::move(*res));
+        }
+    };
+
+    addHandle(bridge().handle(
             "getSupportedActions",
             [this]() -> std::vector<std::string> {
                 if (!mState) {
@@ -256,9 +264,9 @@ void OneBot11Plugin::exposeBridgeEndpoints() {
                 std::lock_guard lock(mState->hubMutex);
                 return mState->hub ? mState->hub->router().supportedActions() : std::vector<std::string>{};
             },
-            CloverNT::Bridge::HandleOptions{.visibility = CloverNT::Bridge::Visibility::Public, .overwrite = true});
+            CloverNT::Bridge::HandleOptions{.visibility = CloverNT::Bridge::Visibility::Public, .overwrite = true}));
 
-    (void) bridge().handle(
+    addHandle(bridge().handle(
             "dispatchJson",
             [this](const std::string& requestJson) -> std::string {
                 if (!mState) {
@@ -270,9 +278,9 @@ void OneBot11Plugin::exposeBridgeEndpoints() {
                 }
                 return mState->hub->router().dispatchWsPayload(requestJson).dump();
             },
-            CloverNT::Bridge::HandleOptions{.visibility = CloverNT::Bridge::Visibility::Public, .overwrite = true});
+            CloverNT::Bridge::HandleOptions{.visibility = CloverNT::Bridge::Visibility::Public, .overwrite = true}));
 
-    (void) bridge().handle(
+    addHandle(bridge().handle(
             "getConfigJson",
             [this]() -> std::string {
                 if (!mState) {
@@ -281,7 +289,7 @@ void OneBot11Plugin::exposeBridgeEndpoints() {
                 std::lock_guard lock(mState->hubMutex);
                 return settingsToJson(mState->settings, true).dump();
             },
-            CloverNT::Bridge::HandleOptions{.visibility = CloverNT::Bridge::Visibility::Public, .overwrite = true});
+            CloverNT::Bridge::HandleOptions{.visibility = CloverNT::Bridge::Visibility::Public, .overwrite = true}));
 }
 
 void OneBot11Plugin::subscribeCoreEvents() {

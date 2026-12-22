@@ -28,6 +28,7 @@ private:
         mutable std::mutex                               hubMutex;
         std::unique_ptr<Transport::TransportHub>         hub;
         std::vector<CloverNT::Event::ScopedSubscription> subscriptions;
+        std::vector<CloverNT::Bridge::ScopedHandle>      bridgeHandles;
         PluginSettings                                   settings{};
         std::filesystem::path                            cfgPath;
         std::atomic<bool>                                hubStarted{false};

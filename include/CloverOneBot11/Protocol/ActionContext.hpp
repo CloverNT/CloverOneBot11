@@ -1,6 +1,6 @@
 #pragma once
 
-#include <CloverNT/API/Nt/Services.hpp>
+#include <CloverNT/Nt/Services.hpp>
 #include <CloverOneBot11/Protocol/ActionRouter.hpp>
 #include <CloverOneBot11/Protocol/JsonParams.hpp>
 
@@ -19,7 +19,7 @@ public:
     ActionRouter& router;
 
     [[nodiscard]] auto nt() const noexcept -> CloverNT::Nt::NtClient& {
-        return CloverNT::Nt::client();
+        return CloverNT::Nt::Client();
     }
 
     void reg(std::string name, ActionRouter::BuiltinHandler handler) {

@@ -1,8 +1,8 @@
 #pragma once
 
 #include <CloverNT/API/Events/NtEvents.hpp>
-#include <CloverNT/API/Nt/Services.hpp>
-#include <CloverNT/API/Nt/Types.hpp>
+#include <CloverNT/Nt/Services.hpp>
+#include <CloverNT/Nt/Types.hpp>
 #include <CloverOneBot11/Config.hpp>
 #include <CloverOneBot11/Protocol/MessageConverter.hpp>
 

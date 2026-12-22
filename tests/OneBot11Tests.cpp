@@ -224,7 +224,7 @@ TEST(CqCodeAndConverterTests, SinglePassUnescapeFlashFileAndMediaOptions) {
     };
     const auto flashNt = Protocol::toNtSegments(flashIn);
     ASSERT_EQ(flashNt.size(), 1U);
-    EXPECT_EQ(flashNt[0].type, "json");
+    EXPECT_EQ(flashNt[0].typeName(), "json");
     const auto flashBack = Protocol::toOb11Segments(flashNt);
     ASSERT_EQ(flashBack.size(), 1U);
     EXPECT_EQ(flashBack[0].type, "flash_file");
@@ -246,7 +246,7 @@ TEST(CqCodeAndConverterTests, SinglePassUnescapeFlashFileAndMediaOptions) {
             .localFileToUrl      = [&](std::string_view p) { return reg.toHttpUrl(p); },
     };
     const std::vector<CloverNT::Nt::MessageSegment> imgNt = {
-            CloverNT::Nt::toSegment(CloverNT::Nt::ImageSeg{
+            CloverNT::Nt::ToSegment(CloverNT::Nt::ImageSeg{
                     .file = "test.png",
                     .url  = "",
                     .path = tmpFile.string(),
@@ -598,7 +598,7 @@ TEST(TransportIntegrationTests, MultiEndpointConnectLocalFileUrlAndDisableDrainE
         using InitFn = std::int32_t(__cdecl*)();
         if (const auto initFn = reinterpret_cast<InitFn>(::GetProcAddress(coreMod, "CloverCoreInitialize"))) {
             EXPECT_EQ(initFn(), 1);
-            const auto loginState = CloverNT::Nt::client().auth().getLoginState().get();
+            const auto loginState = CloverNT::Nt::Client().auth().getLoginState().get();
             EXPECT_TRUE(loginState.has_value()) << (loginState ? "" : loginState.error().message);
         }
     }

@@ -1,24 +1,16 @@
-#include <CloverNT/API/Nt/Services.hpp>
+#include <CloverNT/Nt/Services.hpp>
 #include <CloverOneBot11/Protocol/JsonParams.hpp>
 #include <CloverOneBot11/Protocol/MessageConverter.hpp>
 
 #include <chrono>
+#include <concepts>
 #include <format>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 namespace CloverOneBot11::Protocol {
 namespace {
-
-    [[nodiscard]] auto extraValue(const CloverNT::Nt::MessageSegment& seg, const std::string_view key) -> std::string {
-        if (!seg.extra) {
-            return {};
-        }
-        if (const auto it = seg.extra->find(std::string{key}); it != seg.extra->end()) {
-            return it->second;
-        }
-        return {};
-    }
 
     [[nodiscard]] auto escapeXmlAttr(const std::string_view text) -> std::string {
         std::string out;
@@ -123,7 +115,7 @@ namespace {
             -> std::string {
         if ((title.empty() || shareLink.empty()) && !fileSetId.empty()) {
             try {
-                auto& nt = CloverNT::Nt::client();
+                auto& nt = CloverNT::Nt::Client();
                 if (nt.isReady()) {
                     if (auto info = nt.flashTransfer().getFileSetInfo(fileSetId).get(); info && info->has_value()) {
                         if (title.empty()) {
@@ -173,7 +165,7 @@ auto toOb11Segments(const std::span<const CloverNT::Nt::MessageSegment> ntSegmen
 
     bool hasExplicitReply = false;
     for (const auto& s: ntSegments) {
-        if (s.type == "reply") {
+        if (s.is<CloverNT::Nt::ReplySeg>()) {
             hasExplicitReply = true;
             break;
         }
@@ -195,182 +187,177 @@ auto toOb11Segments(const std::span<const CloverNT::Nt::MessageSegment> ntSegmen
     }
 
     for (const auto& seg: ntSegments) {
-        nlohmann::json data = nlohmann::json::object();
+        seg.visit([&]<class SegT>(const SegT& s) {
+            using T             = std::remove_cvref_t<SegT>;
+            nlohmann::json data = nlohmann::json::object();
 
-        if (seg.type == "text") {
-            data["text"] = seg.text.value_or("");
-            out.push_back(Ob11Segment{.type = "text", .data = std::move(data)});
-        } else if (seg.type == "at") {
-            data["qq"] = seg.uin ? std::to_string(*seg.uin) : seg.uid.value_or("0");
-            if (seg.name && !seg.name->empty()) {
-                data["name"] = *seg.name;
+            if constexpr (std::same_as<T, CloverNT::Nt::TextSeg>) {
+                data["text"] = s.text;
+                out.push_back(Ob11Segment{.type = "text", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::AtSeg>) {
+                data["qq"] = (s.uin != 0) ? std::to_string(s.uin) : (!s.uid.empty() ? s.uid : std::string{"0"});
+                if (!s.name.empty()) {
+                    data["name"] = s.name;
+                }
+                out.push_back(Ob11Segment{.type = "at", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::AtAllSeg>) {
+                (void) s;
+                data["qq"] = "all";
+                out.push_back(Ob11Segment{.type = "at", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::FaceSeg>) {
+                data["id"] = std::to_string(s.id);
+                if (s.isLarge) {
+                    data["sub_type"] = 1;
+                }
+                out.push_back(Ob11Segment{.type = "face", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::MarketFaceSeg>) {
+                data["emoji_id"]         = s.emojiId;
+                data["emoji_package_id"] = s.emojiPackageId;
+                data["key"]              = s.key;
+                if (!s.summary.empty()) {
+                    data["summary"] = s.summary;
+                }
+                out.push_back(Ob11Segment{.type = "mface", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::ReplySeg>) {
+                if (s.messageId != 0) {
+                    data["id"] = std::to_string(s.messageId);
+                } else if (!s.msgId.empty()) {
+                    data["id"] = s.msgId;
+                } else {
+                    data["id"] = "0";
+                }
+                out.push_back(Ob11Segment{.type = "reply", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::ImageSeg>) {
+                const std::string fileVal = !s.file.empty() ? s.file : (!s.md5.empty() ? s.md5 : s.fileUuid);
+                data["file"]              = fileVal;
+                if (!s.url.empty()) {
+                    data["url"] = s.url;
+                }
+                if (!s.summary.empty()) {
+                    data["summary"] = s.summary;
+                }
+                if (s.subType != 0) {
+                    data["sub_type"] = s.subType;
+                }
+                if (s.size > 0) {
+                    data["file_size"] = std::to_string(s.size);
+                }
+                applyMediaOptions(data, s.path, mediaOpts);
+                out.push_back(Ob11Segment{.type = "image", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::VoiceSeg>) {
+                data["file"] = !s.file.empty() ? s.file : s.fileUuid;
+                if (!s.url.empty()) {
+                    data["url"] = s.url;
+                }
+                if (!s.path.empty()) {
+                    data["path"] = s.path;
+                }
+                if (s.magic) {
+                    data["magic"] = "1";
+                }
+                if (s.size > 0) {
+                    data["file_size"] = std::to_string(s.size);
+                }
+                applyMediaOptions(data, s.path, mediaOpts);
+                out.push_back(Ob11Segment{.type = "record", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::VideoSeg>) {
+                data["file"] = !s.file.empty() ? s.file : s.fileUuid;
+                if (!s.url.empty()) {
+                    data["url"] = s.url;
+                }
+                if (!s.path.empty()) {
+                    data["path"] = s.path;
+                }
+                if (s.size > 0) {
+                    data["file_size"] = std::to_string(s.size);
+                }
+                applyMediaOptions(data, s.path, mediaOpts);
+                out.push_back(Ob11Segment{.type = "video", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::FileSeg>) {
+                data["file"] = !s.name.empty() ? s.name : s.file;
+                if (!s.fileId.empty()) {
+                    data["file_id"] = s.fileId;
+                }
+                if (!s.url.empty()) {
+                    data["url"] = s.url;
+                }
+                if (s.size > 0) {
+                    data["file_size"] = std::to_string(s.size);
+                }
+                if (!s.path.empty()) {
+                    data["path"] = s.path;
+                }
+                applyMediaOptions(data, s.path, mediaOpts);
+                out.push_back(Ob11Segment{.type = "file", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::JsonSeg>) {
+                const std::string_view rawJson = s.data.empty() ? std::string_view{"{}"} : std::string_view{s.data};
+                if (auto flashSeg = tryExtractFlashFileSegment(rawJson)) {
+                    out.push_back(std::move(*flashSeg));
+                } else {
+                    data["data"] = std::string{rawJson};
+                    out.push_back(Ob11Segment{.type = "json", .data = std::move(data)});
+                }
+            } else if constexpr (std::same_as<T, CloverNT::Nt::XmlSeg>) {
+                data["data"] = s.data;
+                if (s.serviceId != 0) {
+                    data["id"] = std::to_string(s.serviceId);
+                }
+                out.push_back(Ob11Segment{.type = "xml", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::MarkdownSeg>) {
+                data["content"] = s.content;
+                out.push_back(Ob11Segment{.type = "markdown", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::DiceSeg>) {
+                data["result"] = std::to_string(s.value > 0 ? s.value : 1);
+                out.push_back(Ob11Segment{.type = "dice", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::RpsSeg>) {
+                data["result"] = std::to_string(s.value > 0 ? s.value : 1);
+                out.push_back(Ob11Segment{.type = "rps", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::PokeSeg>) {
+                data["type"] = std::to_string(s.pokeType);
+                data["id"]   = std::to_string(s.pokeId);
+                if (!s.name.empty()) {
+                    data["name"] = s.name;
+                }
+                out.push_back(Ob11Segment{.type = "poke", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::LocationSeg>) {
+                data["lat"]     = std::format("{}", s.lat);
+                data["lon"]     = std::format("{}", s.lon);
+                data["title"]   = s.title;
+                data["content"] = s.address;
+                out.push_back(Ob11Segment{.type = "location", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::MusicSeg>) {
+                data["type"] = s.platform;
+                if (!s.id.empty()) {
+                    data["id"] = s.id;
+                }
+                if (!s.url.empty()) {
+                    data["url"] = s.url;
+                }
+                if (!s.audio.empty()) {
+                    data["audio"] = s.audio;
+                }
+                if (!s.title.empty()) {
+                    data["title"] = s.title;
+                }
+                if (!s.content.empty()) {
+                    data["content"] = s.content;
+                }
+                if (!s.image.empty()) {
+                    data["image"] = s.image;
+                }
+                out.push_back(Ob11Segment{.type = "music", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::ContactSeg>) {
+                data["type"] = s.contactType.empty() ? std::string{"qq"} : s.contactType;
+                data["id"]   = std::to_string(s.id);
+                out.push_back(Ob11Segment{.type = "contact", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::ForwardSeg>) {
+                data["id"] = s.resId;
+                out.push_back(Ob11Segment{.type = "forward", .data = std::move(data)});
+            } else if constexpr (std::same_as<T, CloverNT::Nt::RawSeg>) {
+                data["text"] = !s.summary.empty() ? s.summary : s.payload;
+                out.push_back(Ob11Segment{.type = "text", .data = std::move(data)});
             }
-            out.push_back(Ob11Segment{.type = "at", .data = std::move(data)});
-        } else if (seg.type == "atAll") {
-            data["qq"] = "all";
-            out.push_back(Ob11Segment{.type = "at", .data = std::move(data)});
-        } else if (seg.type == "face") {
-            data["id"] = seg.id.value_or("0");
-            if (seg.subType) {
-                data["sub_type"] = *seg.subType;
-            }
-            out.push_back(Ob11Segment{.type = "face", .data = std::move(data)});
-        } else if (seg.type == "marketFace") {
-            data["emoji_id"]         = seg.id.value_or("");
-            data["emoji_package_id"] = seg.width.value_or(0);
-            data["key"]              = seg.md5.value_or("");
-            if (seg.summary && !seg.summary->empty()) {
-                data["summary"] = *seg.summary;
-            }
-            out.push_back(Ob11Segment{.type = "mface", .data = std::move(data)});
-        } else if (seg.type == "reply") {
-            data["id"] = seg.id.value_or("0");
-            out.push_back(Ob11Segment{.type = "reply", .data = std::move(data)});
-        } else if (seg.type == "image") {
-            const std::string fileVal = seg.file.value_or(seg.md5.value_or(seg.id.value_or("")));
-            const auto        path    = extraValue(seg, "path");
-            data["file"]              = fileVal;
-            if (seg.url && !seg.url->empty()) {
-                data["url"] = *seg.url;
-            }
-            if (seg.summary && !seg.summary->empty()) {
-                data["summary"] = *seg.summary;
-            }
-            if (seg.subType) {
-                data["sub_type"] = *seg.subType;
-            }
-            if (seg.size) {
-                data["file_size"] = std::to_string(*seg.size);
-            }
-            applyMediaOptions(data, path, mediaOpts);
-            out.push_back(Ob11Segment{.type = "image", .data = std::move(data)});
-        } else if (seg.type == "record") {
-            const auto path = extraValue(seg, "path");
-            data["file"]    = seg.file.value_or(seg.id.value_or(""));
-            if (seg.url && !seg.url->empty()) {
-                data["url"] = *seg.url;
-            }
-            if (!path.empty()) {
-                data["path"] = path;
-            }
-            if (seg.subType && *seg.subType != 0) {
-                data["magic"] = "1";
-            }
-            if (seg.size) {
-                data["file_size"] = std::to_string(*seg.size);
-            }
-            applyMediaOptions(data, path, mediaOpts);
-            out.push_back(Ob11Segment{.type = "record", .data = std::move(data)});
-        } else if (seg.type == "video") {
-            const auto path = extraValue(seg, "path");
-            data["file"]    = seg.file.value_or(seg.id.value_or(""));
-            if (seg.url && !seg.url->empty()) {
-                data["url"] = *seg.url;
-            }
-            if (!path.empty()) {
-                data["path"] = path;
-            }
-            if (seg.size) {
-                data["file_size"] = std::to_string(*seg.size);
-            }
-            applyMediaOptions(data, path, mediaOpts);
-            out.push_back(Ob11Segment{.type = "video", .data = std::move(data)});
-        } else if (seg.type == "file") {
-            const auto path = extraValue(seg, "path");
-            data["file"]    = seg.name.value_or(seg.file.value_or(""));
-            if (seg.id && !seg.id->empty()) {
-                data["file_id"] = *seg.id;
-            }
-            if (seg.url && !seg.url->empty()) {
-                data["url"] = *seg.url;
-            }
-            if (seg.size) {
-                data["file_size"] = std::to_string(*seg.size);
-            }
-            if (!path.empty()) {
-                data["path"] = path;
-            }
-            applyMediaOptions(data, path, mediaOpts);
-            out.push_back(Ob11Segment{.type = "file", .data = std::move(data)});
-        } else if (seg.type == "flash_file") {
-            data["file_set_id"] = seg.id.value_or("");
-            data["title"]       = seg.name.value_or(seg.summary.value_or(""));
-            if (seg.url && !seg.url->empty()) {
-                data["share_link"] = *seg.url;
-            }
-            if (seg.size) {
-                data["file_size"] = std::to_string(*seg.size);
-            }
-            out.push_back(Ob11Segment{.type = "flash_file", .data = std::move(data)});
-        } else if (seg.type == "json") {
-            const auto rawJson = seg.text.value_or("{}");
-            if (auto flashSeg = tryExtractFlashFileSegment(rawJson)) {
-                out.push_back(std::move(*flashSeg));
-            } else {
-                data["data"] = rawJson;
-                out.push_back(Ob11Segment{.type = "json", .data = std::move(data)});
-            }
-        } else if (seg.type == "xml") {
-            data["data"] = seg.text.value_or("");
-            if (seg.subType) {
-                data["id"] = std::to_string(*seg.subType);
-            }
-            out.push_back(Ob11Segment{.type = "xml", .data = std::move(data)});
-        } else if (seg.type == "markdown") {
-            data["content"] = seg.text.value_or("");
-            out.push_back(Ob11Segment{.type = "markdown", .data = std::move(data)});
-        } else if (seg.type == "dice") {
-            data["result"] = std::to_string(seg.duration.value_or(1));
-            out.push_back(Ob11Segment{.type = "dice", .data = std::move(data)});
-        } else if (seg.type == "rps") {
-            data["result"] = std::to_string(seg.duration.value_or(1));
-            out.push_back(Ob11Segment{.type = "rps", .data = std::move(data)});
-        } else if (seg.type == "poke") {
-            data["type"] = std::to_string(seg.width.value_or(1));
-            data["id"]   = std::to_string(seg.height.value_or(0));
-            if (seg.name && !seg.name->empty()) {
-                data["name"] = *seg.name;
-            }
-            out.push_back(Ob11Segment{.type = "poke", .data = std::move(data)});
-        } else if (seg.type == "location") {
-            data["lat"]     = extraValue(seg, "lat");
-            data["lon"]     = extraValue(seg, "lon");
-            data["title"]   = seg.name.value_or("");
-            data["content"] = seg.summary.value_or("");
-            out.push_back(Ob11Segment{.type = "location", .data = std::move(data)});
-        } else if (seg.type == "music") {
-            data["type"] = extraValue(seg, "platform");
-            if (seg.id && !seg.id->empty()) {
-                data["id"] = *seg.id;
-            }
-            if (seg.url && !seg.url->empty()) {
-                data["url"] = *seg.url;
-            }
-            if (const auto audio = extraValue(seg, "audio"); !audio.empty()) {
-                data["audio"] = audio;
-            }
-            if (seg.name && !seg.name->empty()) {
-                data["title"] = *seg.name;
-            }
-            if (seg.summary && !seg.summary->empty()) {
-                data["content"] = *seg.summary;
-            }
-            if (const auto image = extraValue(seg, "image"); !image.empty()) {
-                data["image"] = image;
-            }
-            out.push_back(Ob11Segment{.type = "music", .data = std::move(data)});
-        } else if (seg.type == "contact") {
-            const auto ct = extraValue(seg, "contactType");
-            data["type"]  = ct.empty() ? "qq" : ct;
-            data["id"]    = std::to_string(seg.uin.value_or(0));
-            out.push_back(Ob11Segment{.type = "contact", .data = std::move(data)});
-        } else if (seg.type == "forward") {
-            data["id"] = seg.id.value_or("");
-            out.push_back(Ob11Segment{.type = "forward", .data = std::move(data)});
-        } else {
-            data["text"] = seg.text.value_or(seg.summary.value_or(""));
-            out.push_back(Ob11Segment{.type = "text", .data = std::move(data)});
-        }
+        });
     }
 
     return out;
@@ -412,7 +399,7 @@ auto toNtSegments(const std::span<const Ob11Segment> obSegments) -> std::vector<
             builder.image(std::move(file), d.str("summary"), d.i32("sub_type", 0));
         } else if (seg.type == "record") {
             auto file = d.strAny({"file", "url", "path"});
-            builder.record(std::move(file), d.flag("magic", false));
+            builder.voice(std::move(file), d.flag("magic", false));
         } else if (seg.type == "video") {
             auto file = d.strAny({"file", "url", "path"});
             builder.video(std::move(file), d.str("thumb"));
@@ -493,7 +480,7 @@ auto parseOb11ForwardNodes(const nlohmann::json& messagesField) -> std::vector<C
     std::int64_t defaultSelfUin = 0;
     std::string  defaultSelfNick;
     try {
-        auto& nt = CloverNT::Nt::client();
+        auto& nt = CloverNT::Nt::Client();
         if (nt.isReady()) {
             if (auto selfInfo = nt.auth().getSelfInfo().get()) {
                 defaultSelfUin  = selfInfo->uin;

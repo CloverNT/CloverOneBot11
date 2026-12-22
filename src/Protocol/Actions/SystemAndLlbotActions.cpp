@@ -78,7 +78,7 @@ void registerSystemAndLlbotActions(ActionContext& ctx) {
     ctx.reg("ocr_image", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {
         const ParamReader p{params};
         const auto        image = p.reqStrAny({"image", "file"});
-        const auto        ocr   = unwrapNt(c.nt().emoji().ocrImage(image).get(), "ocr_image");
+        const auto        ocr   = unwrapNt(c.nt().ocr().ocrImage(image).get(), "ocr_image");
         nlohmann::json    texts = nlohmann::json::array();
         for (const auto& det: ocr.detections) {
             texts.push_back(nlohmann::json{

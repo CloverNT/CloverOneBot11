@@ -1,7 +1,7 @@
 #pragma once
 
 #include <CloverNT/API/Events/NtEvents.hpp>
-#include <CloverNT/API/Nt/Types.hpp>
+#include <CloverNT/Nt/Types.hpp>
 #include <CloverOneBot11/Protocol/MessageConverter.hpp>
 
 #include <nlohmann/json.hpp>

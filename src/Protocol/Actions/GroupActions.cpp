@@ -344,12 +344,12 @@ void registerGroupActions(ActionContext& ctx) {
 
             std::optional<CloverNT::Nt::MessageRecord> resolvedRec;
             if (e.messageId != 0) {
-                if (auto r = c.nt().msg().getMessageById(e.messageId).get(); r && r->has_value()) {
+                if (auto r = c.nt().message().getMessageById(e.messageId).get(); r && r->has_value()) {
                     resolvedRec = std::move(**r);
                 }
             }
             if (!resolvedRec && e.msgSeq > 0) {
-                if (auto r = c.nt().msg().getSingleMessageBySeq(groupPeer, e.msgSeq).get(); r && r->has_value()) {
+                if (auto r = c.nt().message().getSingleMessageBySeq(groupPeer, e.msgSeq).get(); r && r->has_value()) {
                     resolvedRec = std::move(**r);
                 }
             }

@@ -177,7 +177,7 @@ auto ActionRouter::currentSelfId() const noexcept -> std::int64_t {
         return hinted;
     }
     try {
-        const auto st = CloverNT::Nt::client().system().getStatus();
+        const auto st = CloverNT::Nt::Client().system().getStatus();
         if (st.selfUin > 0) {
             return st.selfUin;
         }
@@ -378,7 +378,7 @@ auto ActionRouter::resolveMessageTarget(const std::int32_t messageId) const -> s
     if (const auto cached = lookupMessage(messageId)) {
         return cached;
     }
-    auto recOpt = CloverNT::Nt::client().msg().getMessageById(messageId).get();
+    auto recOpt = CloverNT::Nt::Client().message().getMessageById(messageId).get();
     if (!recOpt || !recOpt->has_value()) {
         return std::nullopt;
     }
@@ -408,7 +408,7 @@ auto ActionRouter::resolveMessageTargetByAny(const std::string_view rawOrShortId
             return byId;
         }
     }
-    auto recOpt = CloverNT::Nt::client().msg().getMessageByRawId(std::string{rawOrShortId}).get();
+    auto recOpt = CloverNT::Nt::Client().message().getMessageByRawId(std::string{rawOrShortId}).get();
     if (!recOpt || !recOpt->has_value()) {
         return std::nullopt;
     }
@@ -425,7 +425,7 @@ auto ActionRouter::resolveMessageTargetByAny(const std::string_view rawOrShortId
 }
 
 auto ActionRouter::resolvePrivatePeer(const std::int64_t userId) const -> std::optional<CloverNT::Nt::Peer> {
-    auto& userSvc = CloverNT::Nt::client().user();
+    auto& userSvc = CloverNT::Nt::Client().user();
     if (auto cachedUid = userSvc.getCachedUid(userId); !cachedUid.empty()) {
         return CloverNT::Nt::Peer::privatePeer(std::move(cachedUid));
     }
