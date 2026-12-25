@@ -331,20 +331,29 @@ void registerGroupActions(ActionContext& ctx) {
 
     ctx.reg("get_essence_msg_list", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {
         const ParamReader p{params};
-        const auto        groupId = p.reqI64("group_id");
-        const auto        list    = unwrapNt(c.nt().group().getEssenceMessages(groupId).get(), "get_essence_msg_list");
-        const auto        groupPeer = CloverNT::Nt::Peer::groupPeer(std::to_string(groupId));
+        const auto        groupId   = p.reqI64("group_id");
+        const auto        list      = unwrapNt(c.nt().group().getEssenceMessages(groupId).get(), "get_essence_msg_list");
+        const auto        groupCode = std::to_string(groupId);
+        const auto        groupPeer = CloverNT::Nt::Peer::groupPeer(groupCode);
         const auto        mediaOpts = c.router.mediaFormatOptions();
         nlohmann::json    arr       = nlohmann::json::array();
 
         for (const auto& e: list) {
             std::int64_t   senderTime = 0;
-            std::int32_t   effMsgId   = e.messageId;
+            std::int32_t   effMsgId   = 0;
             nlohmann::json content    = nlohmann::json::array();
 
             std::optional<CloverNT::Nt::MessageRecord> resolvedRec;
-            if (e.messageId != 0) {
-                if (auto r = c.nt().message().getMessageById(e.messageId).get(); r && r->has_value()) {
+            std::string                                lookupMsgId = e.msgId;
+            if (lookupMsgId.empty() && e.msgSeq > 0) {
+                if (const auto indexed = c.router.messageIds().lookupBySeq(
+                            static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group), groupCode, e.msgSeq)) {
+                    lookupMsgId = indexed->msgId;
+                    effMsgId    = indexed->messageId;
+                }
+            }
+            if (!lookupMsgId.empty()) {
+                if (auto r = c.nt().message().getMessage(groupPeer, lookupMsgId).get(); r && r->has_value()) {
                     resolvedRec = std::move(**r);
                 }
             }
@@ -355,15 +364,31 @@ void registerGroupActions(ActionContext& ctx) {
             }
             if (resolvedRec) {
                 senderTime = resolvedRec->timestamp;
+                effMsgId   = c.router.recordMessageRecord(*resolvedRec);
+                content    = segmentsToJsonArray(toOb11Segments(resolvedRec->segments,
+                                                                resolvedRec->quote,
+                                                                mediaOpts,
+                                                                &c.router.messageIds(),
+                                                                resolvedRec->chatType,
+                                                                resolvedRec->peerUid,
+                                                                resolvedRec->groupId));
+            } else {
                 if (effMsgId == 0) {
-                    effMsgId = resolvedRec->messageId;
+                    effMsgId = c.router.messageIds().resolveMessageId(
+                            static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group),
+                            groupCode,
+                            groupId,
+                            e.msgId,
+                            e.msgSeq,
+                            e.msgRandom,
+                            e.senderUin);
                 }
-                content = segmentsToJsonArray(toOb11Segments(resolvedRec->segments, resolvedRec->quote, mediaOpts));
-            } else if (!e.contentSummary.empty()) {
-                content.push_back(nlohmann::json{
-                        {"type", "text"},
-                        {"data", {{"text", e.contentSummary}}},
-                });
+                if (!e.contentSummary.empty()) {
+                    content.push_back(nlohmann::json{
+                            {"type", "text"},
+                            {"data", {{"text", e.contentSummary}}},
+                    });
+                }
             }
 
             arr.push_back(nlohmann::json{
@@ -386,7 +411,6 @@ void registerGroupActions(ActionContext& ctx) {
         const ParamReader p{params};
         const auto        rawId   = p.reqStr("message_id");
         const auto        target  = c.router.resolveMessageTargetByAny(rawId);
-        const auto        effId   = target ? target->messageId : p.reqI32("message_id");
         auto              groupId = p.i64("group_id", 0);
         if (groupId <= 0 && target) {
             groupId = target->groupId;
@@ -394,10 +418,23 @@ void registerGroupActions(ActionContext& ctx) {
         if (groupId <= 0) {
             throw std::runtime_error("Unable to resolve group_id for message_id=" + rawId);
         }
-        if (isAdd) {
-            unwrapNt(c.nt().group().addEssenceMessage(groupId, effId).get(), "set_essence_msg");
+        const std::string effMsgId = (target && !target->msgId.empty()) ? target->msgId : rawId;
+        if (!effMsgId.empty()) {
+            if (isAdd) {
+                unwrapNt(c.nt().group().addEssenceMessage(groupId, effMsgId).get(), "set_essence_msg");
+            } else {
+                unwrapNt(c.nt().group().removeEssenceMessage(groupId, effMsgId).get(), "delete_essence_msg");
+            }
+        } else if (target && target->msgSeq > 0) {
+            if (isAdd) {
+                unwrapNt(c.nt().group().addEssenceMessageBySeq(groupId, target->msgSeq, target->msgRandom).get(),
+                         "set_essence_msg");
+            } else {
+                unwrapNt(c.nt().group().removeEssenceMessageBySeq(groupId, target->msgSeq, target->msgRandom).get(),
+                         "delete_essence_msg");
+            }
         } else {
-            unwrapNt(c.nt().group().removeEssenceMessage(groupId, effId).get(), "delete_essence_msg");
+            throw std::runtime_error("Unable to resolve target message for essence update: " + rawId);
         }
         return nullptr;
     };

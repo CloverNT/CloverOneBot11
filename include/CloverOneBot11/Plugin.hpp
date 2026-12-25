@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CloverNT/API/CloverNT.hpp>
+#include <CloverNT/API/Storage/SqliteDatabase.hpp>
 #include <CloverOneBot11/Config.hpp>
 #include <CloverOneBot11/Transport/TransportHub.hpp>
 
@@ -24,9 +25,10 @@ public:
 
 private:
     struct RuntimeState {
-        std::shared_ptr<CloverNT::Logger>                logger;
-        mutable std::mutex                               hubMutex;
-        std::unique_ptr<Transport::TransportHub>         hub;
+        std::shared_ptr<CloverNT::Logger>                  logger;
+        std::shared_ptr<CloverNT::Storage::SqliteDatabase> messageDb;
+        mutable std::mutex                                 hubMutex;
+        std::unique_ptr<Transport::TransportHub>           hub;
         std::vector<CloverNT::Event::ScopedSubscription> subscriptions;
         std::vector<CloverNT::Bridge::ScopedHandle>      bridgeHandles;
         PluginSettings                                   settings{};

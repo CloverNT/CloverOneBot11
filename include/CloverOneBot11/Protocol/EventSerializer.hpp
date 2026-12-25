@@ -30,11 +30,15 @@ namespace CloverOneBot11::Protocol {
 [[nodiscard]] auto serializeMessageEvent(const CloverNT::Event::MessageEvent& ev,
                                          std::int64_t                         fallbackSelfId,
                                          bool                                 arrayFormat,
-                                         bool                                 isSelfSent = false,
-                                         const MediaFormatOptions&            mediaOpts  = {}) -> nlohmann::json;
+                                         bool                                 isSelfSent        = false,
+                                         const MediaFormatOptions&            mediaOpts         = {},
+                                         MessageIdStore*                      idStore           = nullptr,
+                                         std::int32_t                         explicitMessageId = 0) -> nlohmann::json;
 
 // Notice Events
-[[nodiscard]] auto serializeMessageRecalled(const CloverNT::Event::MessageRecalledEvent& ev, std::int64_t selfId)
+[[nodiscard]] auto serializeMessageRecalled(const CloverNT::Event::MessageRecalledEvent& ev,
+                                            std::int64_t                                 selfId,
+                                            std::int32_t                                 messageId = 0)
         -> nlohmann::json;
 [[nodiscard]] auto serializeGroupFileUpload(const CloverNT::Event::GroupFileUploadEvent& ev, std::int64_t selfId)
         -> nlohmann::json;
@@ -68,10 +72,13 @@ namespace CloverOneBot11::Protocol {
         -> nlohmann::json;
 [[nodiscard]] auto serializeGroupCardChange(const CloverNT::Event::GroupCardChangeEvent& ev, std::int64_t selfId)
         -> nlohmann::json;
-[[nodiscard]] auto serializeGroupEssenceChange(const CloverNT::Event::GroupEssenceChangeEvent& ev, std::int64_t selfId)
+[[nodiscard]] auto serializeGroupEssenceChange(const CloverNT::Event::GroupEssenceChangeEvent& ev,
+                                               std::int64_t                                    selfId,
+                                               std::int32_t                                    messageId = 0)
         -> nlohmann::json;
-[[nodiscard]] auto serializeGroupReaction(const CloverNT::Event::GroupReactionEvent& ev, std::int64_t selfId)
-        -> nlohmann::json;
+[[nodiscard]] auto serializeGroupReaction(const CloverNT::Event::GroupReactionEvent& ev,
+                                          std::int64_t                               selfId,
+                                          std::int32_t                               messageId = 0) -> nlohmann::json;
 [[nodiscard]] auto serializeFriendTyping(const CloverNT::Event::FriendTypingEvent& ev, std::int64_t selfId)
         -> nlohmann::json;
 [[nodiscard]] auto serializeProfileLike(const CloverNT::Event::ProfileLikeEvent& ev, std::int64_t selfId)

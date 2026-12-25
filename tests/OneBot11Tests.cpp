@@ -5,6 +5,7 @@
 #include <CloverOneBot11/Protocol/EventSerializer.hpp>
 #include <CloverOneBot11/Protocol/JsonParams.hpp>
 #include <CloverOneBot11/Protocol/MessageConverter.hpp>
+#include <CloverOneBot11/Protocol/MessageIdStore.hpp>
 #include <CloverOneBot11/Protocol/QuickOperation.hpp>
 #include <CloverOneBot11/Protocol/WireProto.hpp>
 #include <CloverOneBot11/Transport/FileUrlRegistry.hpp>
@@ -46,6 +47,8 @@ CLOVER_OB11_TEST_HOST_EXPORT CloverBool CloverHookRemove(CloverHook) {
 CLOVER_OB11_TEST_HOST_EXPORT CloverAddress CloverResolveHookTarget(CloverAddress addr) {
     return addr;
 }
+
+CLOVER_OB11_TEST_HOST_EXPORT void CloverHookQuiesce(CloverAddress, size_t, int32_t*, int32_t) {}
 
 CLOVER_OB11_TEST_HOST_EXPORT CloverAddress CloverModuleBase(const char*) {
     return 0;
@@ -340,13 +343,18 @@ TEST(EventAndQuickOpTests, ZeroFabricationEventsAndQuickOperations) {
     EXPECT_EQ(hbJson["status"], Protocol::buildStatusJson(rt, 12, 8));
 
     // 5. Quick Operation verification
+    Protocol::MessageIdStore      msgIdStore;
     CloverNT::Event::MessageEvent msgEv{};
-    msgEv.messageId    = 9988;
-    msgEv.chatType     = 2;
+    msgEv.msgId        = "7412345678901234567";
+    msgEv.msgSeq       = 42;
+    msgEv.chatType     = static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group);
+    msgEv.peerUid      = "123456789";
     msgEv.groupId      = 123456789;
     msgEv.senderUin    = 22334455;
     msgEv.selfUin      = 3829456380;
-    const auto arrJson = Protocol::serializeMessageEvent(msgEv, 0, true, false);
+    const auto arrJson = Protocol::serializeMessageEvent(msgEv, 0, true, false, {}, &msgIdStore);
+    ASSERT_GT(arrJson["message_id"].get<std::int32_t>(), 0);
+    EXPECT_EQ(arrJson["real_id"], arrJson["message_id"]);
 
     std::vector<std::pair<std::string, nlohmann::json>> triggered;
     Protocol::executeQuickOperation(
@@ -362,7 +370,138 @@ TEST(EventAndQuickOpTests, ZeroFabricationEventsAndQuickOperations) {
     ASSERT_EQ(triggered.size(), 3U);
     EXPECT_EQ(triggered[0].first, "send_group_msg");
     EXPECT_EQ(triggered[1].first, "delete_msg");
+    EXPECT_EQ(triggered[1].second["message_id"], arrJson["message_id"]);
     EXPECT_EQ(triggered[2].first, "set_group_ban");
+}
+
+TEST(MessageIdStoreTests, DeterministicIdsSqlitePersistenceReplyAndForwardResolution) {
+    const auto tmpDb = std::filesystem::temp_directory_path() / "clover_ob11_msg_index_test.sqlite3";
+    auto       cleanupDbFiles = [&] {
+        std::error_code ec;
+        std::filesystem::remove(tmpDb, ec);
+        std::filesystem::remove(tmpDb.string() + "-wal", ec);
+        std::filesystem::remove(tmpDb.string() + "-shm", ec);
+    };
+    cleanupDbFiles();
+
+    std::int32_t groupShortId   = 0;
+    std::int32_t privateShortId = 0;
+    {
+        auto dbRes = CloverNT::Storage::SqliteDatabase::open(tmpDb);
+        ASSERT_TRUE(dbRes.has_value()) << dbRes.error().message;
+
+        Protocol::MessageIdStore store;
+        store.attachDatabase(*dbRes);
+
+        CloverNT::Nt::SendMessageResult sent{};
+        sent.msgId     = "7499000011112222333";
+        sent.msgSeq    = 0;
+        sent.timestamp = 1700001234;
+        sent.chatType  = static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group);
+        sent.peerUid   = "987654321";
+        groupShortId   = store.internSentMessage(sent, 987654321, 3829456380);
+        ASSERT_GE(groupShortId, 1'000'000);
+
+        // Same message arriving with full metadata must reuse the exact same short ID and enrich msgSeq/msgRandom.
+        CloverNT::Event::MessageEvent ev{};
+        ev.msgId     = sent.msgId;
+        ev.msgSeq    = 512;
+        ev.msgRandom = 778899;
+        ev.timestamp = 1700001234;
+        ev.chatType  = static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group);
+        ev.peerUid   = "987654321";
+        ev.groupId   = 987654321;
+        ev.senderUin = 3829456380;
+        ev.senderUid = "u_self_uid";
+        EXPECT_EQ(store.internMessageEvent(ev), groupShortId);
+
+        CloverNT::Nt::MessageRecord privRec{};
+        privRec.msgId     = "7499000099998888777";
+        privRec.msgSeq    = 88;
+        privRec.timestamp = 1700001250;
+        privRec.chatType  = static_cast<std::int32_t>(CloverNT::Nt::ChatType::Private);
+        privRec.peerUid   = "u_friend_123";
+        privRec.senderUin = 11223344;
+        privateShortId    = store.internMessageRecord(privRec);
+        ASSERT_GE(privateShortId, 1'000'000);
+        EXPECT_NE(privateShortId, groupShortId);
+
+        // Reply round-trip using the store
+        CloverNT::Nt::QuotedMessage quote{};
+        quote.msgId     = sent.msgId;
+        quote.msgSeq    = 512;
+        quote.senderUin = 3829456380;
+        const auto obSegs = Protocol::toOb11Segments(
+                {}, quote, {}, &store, static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group), "987654321", 987654321);
+        ASSERT_EQ(obSegs.size(), 1U);
+        EXPECT_EQ(obSegs[0].type, "reply");
+        EXPECT_EQ(obSegs[0].data["id"], std::to_string(groupShortId));
+
+        const auto ntSegs = Protocol::toNtSegments(obSegs, &store);
+        ASSERT_EQ(ntSegs.size(), 1U);
+        const auto* rep = ntSegs[0].asIf<CloverNT::Nt::ReplySeg>();
+        ASSERT_NE(rep, nullptr);
+        EXPECT_EQ(rep->msgId, sent.msgId);
+        EXPECT_EQ(rep->msgSeq, 512);
+
+        // Forward reference node resolution using the store
+        const nlohmann::json fwdInput = nlohmann::json::array({
+                nlohmann::json{{"type", "node"}, {"data", {{"id", std::to_string(groupShortId)}}}},
+        });
+        const auto fwdNodes = Protocol::parseOb11ForwardNodes(fwdInput, &store);
+        ASSERT_EQ(fwdNodes.size(), 1U);
+        EXPECT_EQ(fwdNodes[0].msgId, sent.msgId);
+        ASSERT_TRUE(fwdNodes[0].peer.has_value());
+        EXPECT_EQ(fwdNodes[0].peer->chatType, static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group));
+        EXPECT_EQ(fwdNodes[0].peer->peerUid, "987654321");
+        EXPECT_EQ(fwdNodes[0].senderUin, 3829456380);
+
+        store.detachDatabase();
+        ASSERT_TRUE((*dbRes)->close().has_value());
+    }
+
+    // Reopen persisted DB in a fresh store and test both warm-load and cold cache-miss SQLite queries.
+    {
+        auto dbRes = CloverNT::Storage::SqliteDatabase::open(tmpDb);
+        ASSERT_TRUE(dbRes.has_value()) << dbRes.error().message;
+
+        Protocol::MessageIdStore reloaded;
+        reloaded.attachDatabase(*dbRes);
+
+        const auto byShort = reloaded.lookupById(groupShortId);
+        ASSERT_TRUE(byShort.has_value());
+        EXPECT_EQ(byShort->msgId, "7499000011112222333");
+        EXPECT_EQ(byShort->msgSeq, 512);
+        EXPECT_EQ(byShort->msgRandom, 778899);
+        EXPECT_EQ(byShort->groupId, 987654321);
+
+        // Evict in-memory cache and verify SQLite fallback queries work cleanly.
+        reloaded.clear();
+        const auto bySeq = reloaded.lookupBySeq(
+                static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group), "987654321", 512);
+        ASSERT_TRUE(bySeq.has_value());
+        EXPECT_EQ(bySeq->messageId, groupShortId);
+
+        reloaded.clear();
+        const auto byAny = reloaded.lookupAny(std::to_string(privateShortId));
+        ASSERT_TRUE(byAny.has_value());
+        EXPECT_EQ(byAny->msgId, "7499000099998888777");
+        EXPECT_EQ(byAny->peerUid, "u_friend_123");
+
+        reloaded.clear();
+        EXPECT_EQ(reloaded.lookupPrivateAnchorBySeq(88), "7499000099998888777");
+
+        // Verify indexed pruning keeps the newest N rows and drops older ones.
+        reloaded.pruneDatabase(1);
+        reloaded.clear();
+        EXPECT_FALSE(reloaded.lookupById(groupShortId).has_value());
+        EXPECT_TRUE(reloaded.lookupById(privateShortId).has_value());
+
+        reloaded.detachDatabase();
+        ASSERT_TRUE((*dbRes)->close().has_value());
+    }
+
+    cleanupDbFiles();
 }
 
 TEST(ActionRegistryAndDialectTests, SupportsFullOb11AndLlbotDialectWithoutFabrication) {

@@ -145,6 +145,7 @@ set(CLOVER_OB11_CORE_SOURCES
     src/Crypto/Codec.cpp
     src/Protocol/CqCode.cpp
     src/Protocol/WireProto.cpp
+    src/Protocol/MessageIdStore.cpp
     src/Protocol/MessageConverter.cpp
     src/Protocol/EventSerializer.cpp
     src/Protocol/QuickOperation.cpp
@@ -281,10 +282,12 @@ if (CLOVER_OB11_BUILD_TESTS)
     else ()
         include(FetchContent)
         set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+        set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
         FetchContent_Declare(googletest
             GIT_REPOSITORY https://github.com/google/googletest.git
             GIT_TAG v1.15.2
             GIT_SHALLOW TRUE
+            EXCLUDE_FROM_ALL
         )
         FetchContent_MakeAvailable(googletest)
     endif ()

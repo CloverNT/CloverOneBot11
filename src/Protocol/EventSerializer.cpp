@@ -72,9 +72,10 @@ auto serializeMessageEvent(const CloverNT::Event::MessageEvent& ev,
                            const std::int64_t                   fallbackSelfId,
                            const bool                           arrayFormat,
                            const bool                           isSelfSent,
-                           const MediaFormatOptions&            mediaOpts) -> nlohmann::json {
+                           const MediaFormatOptions&            mediaOpts,
+                           MessageIdStore* const                idStore,
+                           const std::int32_t                   explicitMessageId) -> nlohmann::json {
     CloverNT::Nt::MessageRecord rec;
-    rec.messageId   = ev.messageId;
     rec.msgId       = ev.msgId;
     rec.msgSeq      = ev.msgSeq;
     rec.msgRandom   = ev.msgRandom;
@@ -99,8 +100,10 @@ auto serializeMessageEvent(const CloverNT::Event::MessageEvent& ev,
     rec.segments    = ev.segments;
     rec.quote       = ev.quote;
 
+    const std::int32_t messageId =
+            (explicitMessageId != 0) ? explicitMessageId : (idStore != nullptr ? idStore->internMessageEvent(ev) : 0);
     const std::int64_t selfId = ev.selfUin != 0 ? ev.selfUin : fallbackSelfId;
-    auto               out    = formatOb11MessageRecord(rec, selfId, arrayFormat, mediaOpts);
+    auto               out    = formatOb11MessageRecord(rec, selfId, arrayFormat, mediaOpts, idStore, messageId);
     out["post_type"]          = isSelfSent ? "message_sent" : "message";
     if (rec.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group)) {
         out["anonymous"] = nullptr;
@@ -108,8 +111,9 @@ auto serializeMessageEvent(const CloverNT::Event::MessageEvent& ev,
     return out;
 }
 
-auto serializeMessageRecalled(const CloverNT::Event::MessageRecalledEvent& ev, const std::int64_t selfId)
-        -> nlohmann::json {
+auto serializeMessageRecalled(const CloverNT::Event::MessageRecalledEvent& ev,
+                              const std::int64_t                           selfId,
+                              const std::int32_t                           messageId) -> nlohmann::json {
     const bool isGrp = (ev.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group)) || ev.groupId != 0;
     if (isGrp) {
         return nlohmann::json{
@@ -120,7 +124,7 @@ auto serializeMessageRecalled(const CloverNT::Event::MessageRecalledEvent& ev, c
                 {"group_id", ev.groupId},
                 {"user_id", ev.senderUin},
                 {"operator_id", ev.operatorUin != 0 ? ev.operatorUin : ev.senderUin},
-                {"message_id", ev.messageId},
+                {"message_id", messageId},
         };
     }
     return nlohmann::json{
@@ -129,7 +133,7 @@ auto serializeMessageRecalled(const CloverNT::Event::MessageRecalledEvent& ev, c
             {"post_type", "notice"},
             {"notice_type", "friend_recall"},
             {"user_id", ev.senderUin},
-            {"message_id", ev.messageId},
+            {"message_id", messageId},
     };
 }
 
@@ -382,8 +386,9 @@ auto serializeGroupCardChange(const CloverNT::Event::GroupCardChangeEvent& ev, c
     };
 }
 
-auto serializeGroupEssenceChange(const CloverNT::Event::GroupEssenceChangeEvent& ev, const std::int64_t selfId)
-        -> nlohmann::json {
+auto serializeGroupEssenceChange(const CloverNT::Event::GroupEssenceChangeEvent& ev,
+                                 const std::int64_t                              selfId,
+                                 const std::int32_t                              messageId) -> nlohmann::json {
     return nlohmann::json{
             {"time", effectiveTs(ev.timestamp)},
             {"self_id", selfId},
@@ -393,12 +398,13 @@ auto serializeGroupEssenceChange(const CloverNT::Event::GroupEssenceChangeEvent&
             {"group_id", ev.groupId},
             {"sender_id", ev.senderUin},
             {"operator_id", ev.operatorUin},
-            {"message_id", ev.messageId},
+            {"message_id", messageId},
     };
 }
 
-auto serializeGroupReaction(const CloverNT::Event::GroupReactionEvent& ev, const std::int64_t selfId)
-        -> nlohmann::json {
+auto serializeGroupReaction(const CloverNT::Event::GroupReactionEvent& ev,
+                            const std::int64_t                         selfId,
+                            const std::int32_t                         messageId) -> nlohmann::json {
     return nlohmann::json{
             {"time", effectiveTs(ev.timestamp)},
             {"self_id", selfId},
@@ -406,7 +412,7 @@ auto serializeGroupReaction(const CloverNT::Event::GroupReactionEvent& ev, const
             {"notice_type", "group_msg_emoji_like"},
             {"group_id", ev.groupId},
             {"user_id", ev.operatorUin},
-            {"message_id", ev.messageId},
+            {"message_id", messageId},
             {"is_add", ev.added},
             {"likes",
              nlohmann::json::array({

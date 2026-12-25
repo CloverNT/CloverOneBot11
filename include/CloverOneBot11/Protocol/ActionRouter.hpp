@@ -1,10 +1,12 @@
 #pragma once
 
 #include <CloverNT/API/Events/NtEvents.hpp>
+#include <CloverNT/API/Storage/SqliteDatabase.hpp>
 #include <CloverNT/Nt/Services.hpp>
 #include <CloverNT/Nt/Types.hpp>
 #include <CloverOneBot11/Config.hpp>
 #include <CloverOneBot11/Protocol/MessageConverter.hpp>
+#include <CloverOneBot11/Protocol/MessageIdStore.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -13,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -32,16 +35,6 @@ namespace RetCode {
     inline constexpr int kForbidden     = 1403;
     inline constexpr int kNotFound      = 1404;
 } // namespace RetCode
-
-struct MessageIndexEntry {
-    std::int32_t messageId{};
-    std::string  msgId;
-    std::int64_t msgSeq{};
-    std::int32_t chatType{};
-    std::string  peerUid;
-    std::int64_t groupId{};
-    std::int64_t senderUin{};
-};
 
 struct ParsedActionName {
     std::string canonical;
@@ -91,8 +84,14 @@ public:
     void               setSelfIdHint(std::int64_t selfId) noexcept;
     [[nodiscard]] auto currentSelfId() const noexcept -> std::int64_t;
 
-    void               recordMessage(const CloverNT::Event::MessageEvent& ev);
-    void               recordSentMessage(const CloverNT::Nt::SendMessageResult& res, std::int64_t groupId = 0);
+    void               attachMessageIdDatabase(std::shared_ptr<CloverNT::Storage::SqliteDatabase> db);
+    [[nodiscard]] auto messageIds() noexcept -> MessageIdStore&;
+    [[nodiscard]] auto messageIds() const noexcept -> const MessageIdStore&;
+
+    auto               recordMessage(const CloverNT::Event::MessageEvent& ev) -> std::int32_t;
+    auto               recordMessageRecord(const CloverNT::Nt::MessageRecord& rec) -> std::int32_t;
+    auto               recordSentMessage(const CloverNT::Nt::SendMessageResult& res, std::int64_t groupId = 0)
+            -> std::int32_t;
     [[nodiscard]] auto lookupMessage(std::int32_t messageId) const -> std::optional<MessageIndexEntry>;
     [[nodiscard]] auto lookupMessageByRawId(std::string_view msgId) const -> std::optional<MessageIndexEntry>;
     [[nodiscard]] auto lookupPrivateAnchorBySeq(std::int64_t msgSeq) const -> std::string;
@@ -144,10 +143,7 @@ private:
     MediaFormatOptions mMediaOptions{};
     RuntimeHooks       mHooks{};
 
-    mutable std::mutex                                  mIndexMutex;
-    std::deque<std::int32_t>                            mIndexOrder;
-    std::unordered_map<std::int32_t, MessageIndexEntry> mMessageIndex;
-    std::unordered_map<std::string, std::int32_t>       mMessageByRawId;
+    MessageIdStore mMessageIdStore;
 
     std::unordered_map<std::string, BuiltinHandler> mBuiltinHandlers;
     std::unordered_map<std::string, std::string>    mAliases;

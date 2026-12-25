@@ -9,7 +9,6 @@
 namespace CloverOneBot11::Protocol {
 namespace {
 
-    constexpr std::size_t kMaxIndexedMessages = 4096U;
     constexpr std::size_t kMaxAsyncQueueDepth = 2048U;
 
 } // namespace
@@ -185,105 +184,44 @@ auto ActionRouter::currentSelfId() const noexcept -> std::int64_t {
     return 0;
 }
 
-void ActionRouter::recordMessage(const CloverNT::Event::MessageEvent& ev) {
-    if (ev.messageId == 0) {
-        return;
-    }
+void ActionRouter::attachMessageIdDatabase(std::shared_ptr<CloverNT::Storage::SqliteDatabase> db) {
+    mMessageIdStore.attachDatabase(std::move(db));
+}
+
+auto ActionRouter::messageIds() noexcept -> MessageIdStore& {
+    return mMessageIdStore;
+}
+
+auto ActionRouter::messageIds() const noexcept -> const MessageIdStore& {
+    return mMessageIdStore;
+}
+
+auto ActionRouter::recordMessage(const CloverNT::Event::MessageEvent& ev) -> std::int32_t {
     if (ev.selfUin > 0) {
         setSelfIdHint(ev.selfUin);
     }
-    std::lock_guard lock(mIndexMutex);
-    if (!mMessageIndex.contains(ev.messageId)) {
-        mIndexOrder.push_back(ev.messageId);
-        while (mIndexOrder.size() > kMaxIndexedMessages) {
-            const auto oldest = mIndexOrder.front();
-            mIndexOrder.pop_front();
-            if (const auto oldIt = mMessageIndex.find(oldest); oldIt != mMessageIndex.end()) {
-                if (!oldIt->second.msgId.empty()) {
-                    mMessageByRawId.erase(oldIt->second.msgId);
-                }
-                mMessageIndex.erase(oldIt);
-            }
-        }
-    }
-    if (!ev.msgId.empty()) {
-        mMessageByRawId[ev.msgId] = ev.messageId;
-    }
-    mMessageIndex[ev.messageId] = MessageIndexEntry{
-            .messageId = ev.messageId,
-            .msgId     = ev.msgId,
-            .msgSeq    = ev.msgSeq,
-            .chatType  = ev.chatType,
-            .peerUid   = ev.peerUid,
-            .groupId   = ev.groupId,
-            .senderUin = ev.senderUin,
-    };
+    return mMessageIdStore.internMessageEvent(ev);
 }
 
-void ActionRouter::recordSentMessage(const CloverNT::Nt::SendMessageResult& res, const std::int64_t groupId) {
-    if (res.messageId == 0) {
-        return;
-    }
-    std::lock_guard lock(mIndexMutex);
-    if (!mMessageIndex.contains(res.messageId)) {
-        mIndexOrder.push_back(res.messageId);
-        while (mIndexOrder.size() > kMaxIndexedMessages) {
-            const auto oldest = mIndexOrder.front();
-            mIndexOrder.pop_front();
-            if (const auto oldIt = mMessageIndex.find(oldest); oldIt != mMessageIndex.end()) {
-                if (!oldIt->second.msgId.empty()) {
-                    mMessageByRawId.erase(oldIt->second.msgId);
-                }
-                mMessageIndex.erase(oldIt);
-            }
-        }
-    }
-    if (!res.msgId.empty()) {
-        mMessageByRawId[res.msgId] = res.messageId;
-    }
-    mMessageIndex[res.messageId] = MessageIndexEntry{
-            .messageId = res.messageId,
-            .msgId     = res.msgId,
-            .msgSeq    = res.msgSeq,
-            .chatType  = res.chatType,
-            .peerUid   = res.peerUid,
-            .groupId   = groupId,
-            .senderUin = currentSelfId(),
-    };
+auto ActionRouter::recordMessageRecord(const CloverNT::Nt::MessageRecord& rec) -> std::int32_t {
+    return mMessageIdStore.internMessageRecord(rec);
+}
+
+auto ActionRouter::recordSentMessage(const CloverNT::Nt::SendMessageResult& res, const std::int64_t groupId)
+        -> std::int32_t {
+    return mMessageIdStore.internSentMessage(res, groupId, currentSelfId());
 }
 
 auto ActionRouter::lookupMessage(const std::int32_t messageId) const -> std::optional<MessageIndexEntry> {
-    std::lock_guard lock(mIndexMutex);
-    if (const auto it = mMessageIndex.find(messageId); it != mMessageIndex.end()) {
-        return it->second;
-    }
-    return std::nullopt;
+    return mMessageIdStore.lookupById(messageId);
 }
 
 auto ActionRouter::lookupMessageByRawId(const std::string_view msgId) const -> std::optional<MessageIndexEntry> {
-    if (msgId.empty()) {
-        return std::nullopt;
-    }
-    std::lock_guard lock(mIndexMutex);
-    if (const auto rawIt = mMessageByRawId.find(std::string{msgId}); rawIt != mMessageByRawId.end()) {
-        if (const auto it = mMessageIndex.find(rawIt->second); it != mMessageIndex.end()) {
-            return it->second;
-        }
-    }
-    return std::nullopt;
+    return mMessageIdStore.lookupByRawId(msgId);
 }
 
 auto ActionRouter::lookupPrivateAnchorBySeq(const std::int64_t msgSeq) const -> std::string {
-    if (msgSeq <= 0) {
-        return {};
-    }
-    std::lock_guard lock(mIndexMutex);
-    for (const auto& [_, idxEntry]: mMessageIndex) {
-        if (idxEntry.groupId == 0 && idxEntry.msgSeq == msgSeq && !idxEntry.msgId.empty()) {
-            return idxEntry.msgId;
-        }
-    }
-    return {};
+    return mMessageIdStore.lookupPrivateAnchorBySeq(msgSeq);
 }
 
 void ActionRouter::registerCustomAction(std::string actionName, CustomHandler handler) {
@@ -375,53 +313,12 @@ void ActionRouter::dispatchWsPayloadAsync(std::string jsonText, WsReplyCallback 
 }
 
 auto ActionRouter::resolveMessageTarget(const std::int32_t messageId) const -> std::optional<MessageIndexEntry> {
-    if (const auto cached = lookupMessage(messageId)) {
-        return cached;
-    }
-    auto recOpt = CloverNT::Nt::Client().message().getMessageById(messageId).get();
-    if (!recOpt || !recOpt->has_value()) {
-        return std::nullopt;
-    }
-    const auto& r = **recOpt;
-    return MessageIndexEntry{
-            .messageId = r.messageId,
-            .msgId     = r.msgId,
-            .msgSeq    = r.msgSeq,
-            .chatType  = r.chatType,
-            .peerUid   = r.peerUid,
-            .groupId   = r.groupId,
-            .senderUin = r.senderUin,
-    };
+    return mMessageIdStore.lookupById(messageId);
 }
 
 auto ActionRouter::resolveMessageTargetByAny(const std::string_view rawOrShortId) const
         -> std::optional<MessageIndexEntry> {
-    if (rawOrShortId.empty()) {
-        return std::nullopt;
-    }
-    if (const auto byRaw = lookupMessageByRawId(rawOrShortId)) {
-        return byRaw;
-    }
-    const auto parsed = parseStrictInt64(rawOrShortId, 0);
-    if (parsed != 0 && parsed >= INT32_MIN && parsed <= INT32_MAX) {
-        if (const auto byId = resolveMessageTarget(static_cast<std::int32_t>(parsed))) {
-            return byId;
-        }
-    }
-    auto recOpt = CloverNT::Nt::Client().message().getMessageByRawId(std::string{rawOrShortId}).get();
-    if (!recOpt || !recOpt->has_value()) {
-        return std::nullopt;
-    }
-    const auto& r = **recOpt;
-    return MessageIndexEntry{
-            .messageId = r.messageId,
-            .msgId     = r.msgId,
-            .msgSeq    = r.msgSeq,
-            .chatType  = r.chatType,
-            .peerUid   = r.peerUid,
-            .groupId   = r.groupId,
-            .senderUin = r.senderUin,
-    };
+    return mMessageIdStore.lookupAny(rawOrShortId);
 }
 
 auto ActionRouter::resolvePrivatePeer(const std::int64_t userId) const -> std::optional<CloverNT::Nt::Peer> {

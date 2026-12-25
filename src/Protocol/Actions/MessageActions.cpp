@@ -18,7 +18,7 @@ void registerMessageActions(ActionContext& ctx) {
             throw BadRequestError("Missing 'message' parameter");
         }
         const auto obSegs = parseOb11MessageInput(msgField, autoEscape);
-        auto       ntSegs = toNtSegments(obSegs);
+        auto       ntSegs = toNtSegments(obSegs, &c.router.messageIds());
         if (ntSegs.empty()) {
             throw BadRequestError("Message content cannot be empty");
         }
@@ -27,8 +27,8 @@ void registerMessageActions(ActionContext& ctx) {
                                             "send_private_msg")
                                  : unwrapNt(c.nt().message().sendPrivateMessage(userId, std::move(ntSegs)).get(),
                                             "send_private_msg");
-        c.router.recordSentMessage(res, groupId);
-        return nlohmann::json{{"message_id", res.messageId}};
+        const auto msgId = c.router.recordSentMessage(res, groupId);
+        return nlohmann::json{{"message_id", msgId}};
     });
 
     ctx.reg("send_group_msg", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {
@@ -40,13 +40,13 @@ void registerMessageActions(ActionContext& ctx) {
             throw BadRequestError("Missing 'message' parameter");
         }
         const auto obSegs = parseOb11MessageInput(msgField, autoEscape);
-        auto       ntSegs = toNtSegments(obSegs);
+        auto       ntSegs = toNtSegments(obSegs, &c.router.messageIds());
         if (ntSegs.empty()) {
             throw BadRequestError("Message content cannot be empty");
         }
-        const auto res = unwrapNt(c.nt().message().sendGroupMessage(groupId, std::move(ntSegs)).get(), "send_group_msg");
-        c.router.recordSentMessage(res, groupId);
-        return nlohmann::json{{"message_id", res.messageId}};
+        const auto res   = unwrapNt(c.nt().message().sendGroupMessage(groupId, std::move(ntSegs)).get(), "send_group_msg");
+        const auto msgId = c.router.recordSentMessage(res, groupId);
+        return nlohmann::json{{"message_id", msgId}};
     });
 
     ctx.reg("send_msg", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {
@@ -69,13 +69,24 @@ void registerMessageActions(ActionContext& ctx) {
     ctx.reg("delete_msg", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {
         const ParamReader p{params};
         const auto        rawId = p.reqStr("message_id");
-        if (const auto target = c.router.resolveMessageTargetByAny(rawId); target && !target->msgId.empty()) {
+        if (const auto target = c.router.resolveMessageTargetByAny(rawId);
+            target && !target->peerUid.empty() && !target->msgId.empty()) {
             const CloverNT::Nt::Peer peer{.chatType = target->chatType, .peerUid = target->peerUid, .guildId = {}};
             unwrapNt(c.nt().message().recallMessage(peer, target->msgId).get(), "delete_msg");
-        } else {
-            unwrapNt(c.nt().message().recallMessageByRawId(rawId).get(), "delete_msg");
+            return nullptr;
         }
-        return nullptr;
+        if (const auto groupId = p.i64("group_id", 0); groupId > 0) {
+            unwrapNt(c.nt().message().recallMessage(CloverNT::Nt::Peer::groupPeer(std::to_string(groupId)), rawId).get(),
+                     "delete_msg");
+            return nullptr;
+        }
+        if (const auto userId = p.i64("user_id", 0); userId > 0) {
+            if (const auto peer = c.router.resolvePrivatePeer(userId)) {
+                unwrapNt(c.nt().message().recallMessage(*peer, rawId).get(), "delete_msg");
+                return nullptr;
+            }
+        }
+        throw std::runtime_error("Message not found: " + rawId);
     });
 
     ctx.reg("get_msg", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {
@@ -91,39 +102,55 @@ void registerMessageActions(ActionContext& ctx) {
             }
         }
         if (!recOpt) {
-            const auto numId = parseStrictInt64(rawId, 0);
-            if (numId != 0 && numId >= INT32_MIN && numId <= INT32_MAX) {
-                if (auto byShort = c.nt().message().getMessageById(static_cast<std::int32_t>(numId)).get();
-                    byShort && byShort->has_value()) {
-                    recOpt = std::move(**byShort);
+            if (const auto groupId = p.i64("group_id", 0); groupId > 0) {
+                const auto peer = CloverNT::Nt::Peer::groupPeer(std::to_string(groupId));
+                if (auto fetched = c.nt().message().getMessage(peer, rawId).get(); fetched && fetched->has_value()) {
+                    recOpt = std::move(**fetched);
                 }
-            }
-        }
-        if (!recOpt) {
-            auto byRaw = unwrapNt(c.nt().message().getMessageByRawId(rawId).get(), "get_msg");
-            if (byRaw) {
-                recOpt = std::move(*byRaw);
+            } else if (const auto userId = p.i64("user_id", 0); userId > 0) {
+                if (const auto peer = c.router.resolvePrivatePeer(userId)) {
+                    if (auto fetched = c.nt().message().getMessage(*peer, rawId).get();
+                        fetched && fetched->has_value()) {
+                        recOpt = std::move(**fetched);
+                    }
+                }
             }
         }
         if (!recOpt) {
             throw std::runtime_error("Message not found: " + rawId);
         }
-        return formatOb11MessageRecord(
-                *recOpt, c.router.currentSelfId(), c.router.arrayMessageFormat(), c.router.mediaFormatOptions());
+        return formatOb11MessageRecord(*recOpt,
+                                       c.router.currentSelfId(),
+                                       c.router.arrayMessageFormat(),
+                                       c.router.mediaFormatOptions(),
+                                       &c.router.messageIds());
     });
 
     ctx.reg("get_forward_msg", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {
         const ParamReader p{params};
-        const auto        resId = p.reqStrAny({"id", "message_id"});
-        const auto        items = unwrapNt(c.nt().message().getForwardMessages(resId).get(), "get_forward_msg");
-        return formatOb11ForwardMessages(items, c.router.arrayMessageFormat(), c.router.mediaFormatOptions());
+        std::string       resId = p.reqStrAny({"id", "message_id"});
+        if (const auto target = c.router.resolveMessageTargetByAny(resId);
+            target && !target->peerUid.empty() && !target->msgId.empty()) {
+            const CloverNT::Nt::Peer peer{.chatType = target->chatType, .peerUid = target->peerUid, .guildId = {}};
+            if (auto fetched = c.nt().message().getMessage(peer, target->msgId).get(); fetched && fetched->has_value()) {
+                for (const auto& seg: (**fetched).segments) {
+                    if (const auto* fwd = seg.asIf<CloverNT::Nt::ForwardSeg>(); fwd != nullptr && !fwd->resId.empty()) {
+                        resId = fwd->resId;
+                        break;
+                    }
+                }
+            }
+        }
+        const auto items = unwrapNt(c.nt().message().getForwardMessages(resId).get(), "get_forward_msg");
+        return formatOb11ForwardMessages(
+                items, c.router.arrayMessageFormat(), c.router.mediaFormatOptions(), &c.router.messageIds());
     });
 
     ctx.reg("send_group_forward_msg", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {
         const ParamReader p{params};
         const auto        groupId  = p.reqI64("group_id");
         const auto        messages = p.jsonField("messages");
-        auto              nodes    = parseOb11ForwardNodes(messages);
+        auto              nodes    = parseOb11ForwardNodes(messages, &c.router.messageIds());
         if (nodes.empty()) {
             throw BadRequestError("Missing or empty 'messages' forward node array");
         }
@@ -133,9 +160,9 @@ void registerMessageActions(ActionContext& ctx) {
                                          groupId, std::move(nodes), p.str("prompt"), p.str("summary"), p.str("source"))
                                  .get(),
                          "send_group_forward_msg");
-        c.router.recordSentMessage(res, groupId);
+        const auto msgId = c.router.recordSentMessage(res, groupId);
         return nlohmann::json{
-                {"message_id", res.messageId},
+                {"message_id", msgId},
                 {"forward_id", !res.forwardResId.empty() ? res.forwardResId : res.msgId},
                 {"res_id", !res.forwardResId.empty() ? res.forwardResId : res.msgId},
         };
@@ -145,7 +172,7 @@ void registerMessageActions(ActionContext& ctx) {
         const ParamReader p{params};
         const auto        userId   = p.reqI64("user_id");
         const auto        messages = p.jsonField("messages");
-        auto              nodes    = parseOb11ForwardNodes(messages);
+        auto              nodes    = parseOb11ForwardNodes(messages, &c.router.messageIds());
         if (nodes.empty()) {
             throw BadRequestError("Missing or empty 'messages' forward node array");
         }
@@ -155,9 +182,9 @@ void registerMessageActions(ActionContext& ctx) {
                                          userId, std::move(nodes), p.str("prompt"), p.str("summary"), p.str("source"))
                                  .get(),
                          "send_private_forward_msg");
-        c.router.recordSentMessage(res, 0);
+        const auto msgId = c.router.recordSentMessage(res, 0);
         return nlohmann::json{
-                {"message_id", res.messageId},
+                {"message_id", msgId},
                 {"forward_id", !res.forwardResId.empty() ? res.forwardResId : res.msgId},
                 {"res_id", !res.forwardResId.empty() ? res.forwardResId : res.msgId},
         };
@@ -227,7 +254,7 @@ void registerMessageActions(ActionContext& ctx) {
         const bool     fmt       = c.router.arrayMessageFormat();
         const auto     mediaOpts = c.router.mediaFormatOptions();
         for (const auto& r: list) {
-            arr.push_back(formatOb11MessageRecord(r, sid, fmt, mediaOpts));
+            arr.push_back(formatOb11MessageRecord(r, sid, fmt, mediaOpts, &c.router.messageIds()));
         }
         return nlohmann::json{{"messages", std::move(arr)}};
     });
@@ -264,7 +291,7 @@ void registerMessageActions(ActionContext& ctx) {
         const bool     fmt       = c.router.arrayMessageFormat();
         const auto     mediaOpts = c.router.mediaFormatOptions();
         for (const auto& r: list) {
-            arr.push_back(formatOb11MessageRecord(r, sid, fmt, mediaOpts));
+            arr.push_back(formatOb11MessageRecord(r, sid, fmt, mediaOpts, &c.router.messageIds()));
         }
         return nlohmann::json{{"messages", std::move(arr)}};
     });
@@ -320,13 +347,26 @@ void registerMessageActions(ActionContext& ctx) {
         const auto        rawId   = p.reqStr("message_id");
         const auto        emojiId = p.reqStrAny({"emoji_id", "emojiId"});
         const bool        set     = p.flag("set", p.flag("approve", true));
-        if (const auto target = c.router.resolveMessageTargetByAny(rawId); target && !target->msgId.empty()) {
+        if (const auto target = c.router.resolveMessageTargetByAny(rawId);
+            target && !target->peerUid.empty() && !target->msgId.empty()) {
             const CloverNT::Nt::Peer peer{.chatType = target->chatType, .peerUid = target->peerUid, .guildId = {}};
             unwrapNt(c.nt().message().setEmojiLike(peer, target->msgId, emojiId, set).get(), "set_msg_emoji_like");
-        } else {
-            unwrapNt(c.nt().message().setEmojiLikeById(p.reqI32("message_id"), emojiId, set).get(), "set_msg_emoji_like");
+            return nullptr;
         }
-        return nullptr;
+        if (const auto groupId = p.i64("group_id", 0); groupId > 0) {
+            unwrapNt(c.nt().message()
+                             .setEmojiLike(CloverNT::Nt::Peer::groupPeer(std::to_string(groupId)), rawId, emojiId, set)
+                             .get(),
+                     "set_msg_emoji_like");
+            return nullptr;
+        }
+        if (const auto userId = p.i64("user_id", 0); userId > 0) {
+            if (const auto peer = c.router.resolvePrivatePeer(userId)) {
+                unwrapNt(c.nt().message().setEmojiLike(*peer, rawId, emojiId, set).get(), "set_msg_emoji_like");
+                return nullptr;
+            }
+        }
+        throw std::runtime_error("Message not found: " + rawId);
     });
 
     ctx.reg("unset_msg_emoji_like", [](ActionContext& c, const nlohmann::json& params) -> nlohmann::json {

@@ -82,7 +82,15 @@ bool OneBot11Plugin::load() {
         return true;
     }
 
+    if (auto dbRes = sqlite("message_index.db")) {
+        mState->messageDb = std::move(*dbRes);
+    } else if (mState->logger) {
+        mState->logger->warn("Failed to open message_index.db ({}); falling back to in-memory message ID cache",
+                             dbRes.error().message);
+    }
+
     mState->hub = std::make_unique<Transport::TransportHub>(mState->settings, mState->logger.get());
+    mState->hub->router().attachMessageIdDatabase(mState->messageDb);
     attachHubHooks(*mState->hub);
 
     bool alreadyReady = false;
@@ -194,6 +202,7 @@ void OneBot11Plugin::reloadLoop(const std::stop_token& stopToken) {
         }
 
         mState->hub = std::make_unique<Transport::TransportHub>(mState->settings, mState->logger.get());
+        mState->hub->router().attachMessageIdDatabase(mState->messageDb);
         attachHubHooks(*mState->hub);
         if (const auto sid = mState->cachedSelfId.load(std::memory_order_acquire); sid > 0) {
             mState->hub->router().setSelfIdHint(sid);
@@ -233,8 +242,13 @@ bool OneBot11Plugin::unload() {
             std::lock_guard lock(mState->hubMutex);
             mState->hubStarted.store(false, std::memory_order_release);
             if (mState->hub) {
+                mState->hub->router().attachMessageIdDatabase(nullptr);
                 mState->hub->stop();
                 mState->hub.reset();
+            }
+            if (mState->messageDb) {
+                (void) mState->messageDb->close();
+                mState->messageDb.reset();
             }
         }
         if (mState->logger) {
@@ -336,24 +350,28 @@ void OneBot11Plugin::subscribeCoreEvents() {
 
     addSub(events().monitor<CloverNT::Event::Events::Message>([withHub](const CloverNT::Event::MessageEvent& ev) {
         withHub([&ev](Transport::TransportHub& hub, const PluginSettings&) {
-            hub.router().recordMessage(ev);
+            const auto msgId = hub.router().recordMessage(ev);
             hub.publishEvent(Protocol::serializeMessageEvent(ev,
                                                              hub.router().currentSelfId(),
                                                              hub.router().arrayMessageFormat(),
                                                              false,
-                                                             hub.router().mediaFormatOptions()));
+                                                             hub.router().mediaFormatOptions(),
+                                                             &hub.router().messageIds(),
+                                                             msgId));
         });
     }));
 
     addSub(events().monitor<CloverNT::Event::Events::MessageSent>([withHub](const CloverNT::Event::MessageEvent& ev) {
         withHub([&ev](Transport::TransportHub& hub, const PluginSettings& cfg) {
-            hub.router().recordMessage(ev);
+            const auto msgId = hub.router().recordMessage(ev);
             if (cfg.ob11.reportSelfMessage) {
                 hub.publishEvent(Protocol::serializeMessageEvent(ev,
                                                                  hub.router().currentSelfId(),
                                                                  hub.router().arrayMessageFormat(),
                                                                  true,
-                                                                 hub.router().mediaFormatOptions()));
+                                                                 hub.router().mediaFormatOptions(),
+                                                                 &hub.router().messageIds(),
+                                                                 msgId));
             }
         });
     }));
@@ -361,7 +379,16 @@ void OneBot11Plugin::subscribeCoreEvents() {
     addSub(events().monitor<CloverNT::Event::Events::MessageRecalled>(
             [withHub](const CloverNT::Event::MessageRecalledEvent& ev) {
                 withHub([&ev](Transport::TransportHub& hub, const PluginSettings&) {
-                    hub.publishEvent(Protocol::serializeMessageRecalled(ev, hub.router().currentSelfId()));
+                    const auto msgId = hub.router().messageIds().resolveMessageId(ev.chatType,
+                                                                                  ev.peerUid,
+                                                                                  ev.groupId,
+                                                                                  ev.msgId,
+                                                                                  ev.msgSeq,
+                                                                                  0,
+                                                                                  ev.senderUin,
+                                                                                  ev.senderUid,
+                                                                                  ev.timestamp);
+                    hub.publishEvent(Protocol::serializeMessageRecalled(ev, hub.router().currentSelfId(), msgId));
                 });
             }));
 
@@ -487,14 +514,33 @@ void OneBot11Plugin::subscribeCoreEvents() {
     addSub(events().monitor<CloverNT::Event::Events::GroupEssenceChange>(
             [withHub](const CloverNT::Event::GroupEssenceChangeEvent& ev) {
                 withHub([&ev](Transport::TransportHub& hub, const PluginSettings&) {
-                    hub.publishEvent(Protocol::serializeGroupEssenceChange(ev, hub.router().currentSelfId()));
+                    std::int32_t msgId = 0;
+                    if (ev.groupId > 0 && ev.msgSeq > 0) {
+                        if (const auto hit = hub.router().messageIds().lookupBySeq(
+                                    static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group),
+                                    std::to_string(ev.groupId),
+                                    ev.msgSeq)) {
+                            msgId = hit->messageId;
+                        }
+                    }
+                    hub.publishEvent(Protocol::serializeGroupEssenceChange(ev, hub.router().currentSelfId(), msgId));
                 });
             }));
 
     addSub(events().monitor<CloverNT::Event::Events::GroupReaction>(
             [withHub](const CloverNT::Event::GroupReactionEvent& ev) {
                 withHub([&ev](Transport::TransportHub& hub, const PluginSettings&) {
-                    hub.publishEvent(Protocol::serializeGroupReaction(ev, hub.router().currentSelfId()));
+                    const auto msgId = hub.router().messageIds().resolveMessageId(
+                            static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group),
+                            std::to_string(ev.groupId),
+                            ev.groupId,
+                            ev.msgId,
+                            ev.msgSeq,
+                            0,
+                            0,
+                            {},
+                            ev.timestamp);
+                    hub.publishEvent(Protocol::serializeGroupReaction(ev, hub.router().currentSelfId(), msgId));
                 });
             }));
 

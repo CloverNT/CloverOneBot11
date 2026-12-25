@@ -159,9 +159,28 @@ namespace {
 
 auto toOb11Segments(const std::span<const CloverNT::Nt::MessageSegment> ntSegments,
                     const std::optional<CloverNT::Nt::QuotedMessage>&   quote,
-                    const MediaFormatOptions&                           mediaOpts) -> std::vector<Ob11Segment> {
+                    const MediaFormatOptions&                           mediaOpts,
+                    MessageIdStore* const                               idStore,
+                    const std::int32_t                                  chatType,
+                    const std::string_view                              peerUid,
+                    const std::int64_t                                  groupId) -> std::vector<Ob11Segment> {
     std::vector<Ob11Segment> out;
     out.reserve(ntSegments.size() + (quote.has_value() ? 1U : 0U));
+
+    auto resolveReplyIdString = [&](const std::string& msgId,
+                                    const std::int64_t msgSeq,
+                                    const std::int64_t senderUin,
+                                    const std::string& senderUid,
+                                    const std::int64_t timestamp) -> std::string {
+        if (idStore != nullptr) {
+            if (const auto shortId = idStore->resolveMessageId(
+                        chatType, peerUid, groupId, msgId, msgSeq, 0, senderUin, senderUid, timestamp);
+                shortId != 0) {
+                return std::to_string(shortId);
+            }
+        }
+        return msgId;
+    };
 
     bool hasExplicitReply = false;
     for (const auto& s: ntSegments) {
@@ -172,12 +191,8 @@ auto toOb11Segments(const std::span<const CloverNT::Nt::MessageSegment> ntSegmen
     }
 
     if (quote && !hasExplicitReply) {
-        std::string replyId;
-        if (quote->messageId != 0) {
-            replyId = std::to_string(quote->messageId);
-        } else if (!quote->msgId.empty()) {
-            replyId = quote->msgId;
-        }
+        const auto replyId =
+                resolveReplyIdString(quote->msgId, quote->msgSeq, quote->senderUin, quote->senderUid, quote->timestamp);
         if (!replyId.empty()) {
             out.push_back(Ob11Segment{
                     .type = "reply",
@@ -219,13 +234,8 @@ auto toOb11Segments(const std::span<const CloverNT::Nt::MessageSegment> ntSegmen
                 }
                 out.push_back(Ob11Segment{.type = "mface", .data = std::move(data)});
             } else if constexpr (std::same_as<T, CloverNT::Nt::ReplySeg>) {
-                if (s.messageId != 0) {
-                    data["id"] = std::to_string(s.messageId);
-                } else if (!s.msgId.empty()) {
-                    data["id"] = s.msgId;
-                } else {
-                    data["id"] = "0";
-                }
+                const auto replyId = resolveReplyIdString(s.msgId, s.msgSeq, s.senderUin, s.senderUid, 0);
+                data["id"]         = !replyId.empty() ? replyId : std::string{"0"};
                 out.push_back(Ob11Segment{.type = "reply", .data = std::move(data)});
             } else if constexpr (std::same_as<T, CloverNT::Nt::ImageSeg>) {
                 const std::string fileVal = !s.file.empty() ? s.file : (!s.md5.empty() ? s.md5 : s.fileUuid);
@@ -363,7 +373,8 @@ auto toOb11Segments(const std::span<const CloverNT::Nt::MessageSegment> ntSegmen
     return out;
 }
 
-auto toNtSegments(const std::span<const Ob11Segment> obSegments) -> std::vector<CloverNT::Nt::MessageSegment> {
+auto toNtSegments(const std::span<const Ob11Segment> obSegments, const MessageIdStore* const idStore)
+        -> std::vector<CloverNT::Nt::MessageSegment> {
     CloverNT::Nt::MessageBuilder builder;
 
     for (const auto& seg: obSegments) {
@@ -387,12 +398,22 @@ auto toNtSegments(const std::span<const Ob11Segment> obSegments) -> std::vector<
         } else if (seg.type == "mface" || seg.type == "marketface") {
             builder.marketFace(d.str("emoji_id"), d.i32("emoji_package_id", 0), d.str("key"), d.str("summary"));
         } else if (seg.type == "reply") {
-            const auto rawId = d.str("id");
-            const auto numId = parseStrictInt64(rawId, 0);
-            if (numId != 0 && numId >= INT32_MIN && numId <= INT32_MAX) {
-                builder.reply(static_cast<std::int32_t>(numId));
-            } else if (!rawId.empty()) {
-                builder.replyMsgId(rawId, d.i64("seq", 0));
+            const auto   rawId       = d.str("id");
+            std::int64_t resolvedSeq = d.i64("seq", 0);
+            std::string  resolvedMsgId;
+            if (idStore != nullptr && !rawId.empty()) {
+                if (const auto entry = idStore->lookupAny(rawId)) {
+                    resolvedMsgId = entry->msgId;
+                    if (resolvedSeq == 0) {
+                        resolvedSeq = entry->msgSeq;
+                    }
+                }
+            }
+            if (resolvedMsgId.empty()) {
+                resolvedMsgId = rawId;
+            }
+            if (!resolvedMsgId.empty()) {
+                builder.reply(std::move(resolvedMsgId), resolvedSeq);
             }
         } else if (seg.type == "image") {
             auto file = d.strAny({"file", "url", "path"});
@@ -450,14 +471,14 @@ auto toNtSegments(const std::span<const Ob11Segment> obSegments) -> std::vector<
             builder.contact(d.str("type", "qq"), d.i64("id", 0));
         } else if (seg.type == "forward") {
             if (seg.data.is_object() && seg.data.contains("content") && seg.data["content"].is_array()) {
-                const auto nodes = parseOb11ForwardNodes(seg.data["content"]);
+                const auto nodes = parseOb11ForwardNodes(seg.data["content"], idStore);
                 builder.forward(nodes);
             } else {
                 builder.forwardResId(d.str("id"));
             }
         } else if (seg.type == "node" || seg.type == "custom_node") {
             const auto nodes = parseOb11ForwardNodes(
-                    nlohmann::json::array({nlohmann::json{{"type", seg.type}, {"data", seg.data}}}));
+                    nlohmann::json::array({nlohmann::json{{"type", seg.type}, {"data", seg.data}}}), idStore);
             if (!nodes.empty()) {
                 builder.forward(nodes);
             }
@@ -467,7 +488,8 @@ auto toNtSegments(const std::span<const Ob11Segment> obSegments) -> std::vector<
     return builder.build();
 }
 
-auto parseOb11ForwardNodes(const nlohmann::json& messagesField) -> std::vector<CloverNT::Nt::ForwardNode> {
+auto parseOb11ForwardNodes(const nlohmann::json& messagesField, const MessageIdStore* const idStore)
+        -> std::vector<CloverNT::Nt::ForwardNode> {
     std::vector<CloverNT::Nt::ForwardNode> nodes;
     if (!messagesField.is_array()) {
         return nodes;
@@ -503,11 +525,30 @@ auto parseOb11ForwardNodes(const nlohmann::json& messagesField) -> std::vector<C
         // Reference node by message ID
         if (rawObj.contains("id") && !rawObj.contains("content") && !rawObj.contains("message")) {
             const auto rawId = d.str("id");
-            const auto numId = parseStrictInt64(rawId, 0);
-            if (numId > 0 && numId <= INT32_MAX) {
-                node.messageId = static_cast<std::int32_t>(numId);
+            if (idStore != nullptr && !rawId.empty()) {
+                if (const auto entry = idStore->lookupAny(rawId)) {
+                    node.msgId = entry->msgId;
+                    if (!entry->peerUid.empty()) {
+                        node.peer = CloverNT::Nt::Peer{
+                                .chatType = entry->chatType,
+                                .peerUid  = entry->peerUid,
+                                .guildId  = {},
+                        };
+                    }
+                    if (entry->senderUin != 0) {
+                        node.senderUin = entry->senderUin;
+                    }
+                    if (!entry->senderUid.empty()) {
+                        node.senderUid = entry->senderUid;
+                    }
+                    if (entry->timestamp > 0 && !rawObj.contains("time")) {
+                        node.timestamp = entry->timestamp;
+                    }
+                }
             }
-            node.msgId = rawId;
+            if (node.msgId.empty()) {
+                node.msgId = rawId;
+            }
             nodes.push_back(std::move(node));
             continue;
         }
@@ -529,13 +570,13 @@ auto parseOb11ForwardNodes(const nlohmann::json& messagesField) -> std::vector<C
                                            ((*contentPtr)[0].value("type", "") == "node" ||
                                             (*contentPtr)[0].value("type", "") == "custom_node");
             if (isNestedNodeArray) {
-                const auto                   nested = parseOb11ForwardNodes(*contentPtr);
+                const auto                   nested = parseOb11ForwardNodes(*contentPtr, idStore);
                 CloverNT::Nt::MessageBuilder nestedBuilder;
                 nestedBuilder.forward(nested);
                 node.segments = nestedBuilder.build();
             } else {
                 const auto obSegs = parseOb11MessageInput(*contentPtr, false);
-                node.segments     = toNtSegments(obSegs);
+                node.segments     = toNtSegments(obSegs, idStore);
             }
         }
 
@@ -548,8 +589,13 @@ auto parseOb11ForwardNodes(const nlohmann::json& messagesField) -> std::vector<C
 auto formatOb11MessageRecord(const CloverNT::Nt::MessageRecord& rec,
                              const std::int64_t                 selfId,
                              const bool                         arrayFormat,
-                             const MediaFormatOptions&          mediaOpts) -> nlohmann::json {
-    const auto obSegs = toOb11Segments(rec.segments, rec.quote, mediaOpts);
+                             const MediaFormatOptions&          mediaOpts,
+                             MessageIdStore* const              idStore,
+                             const std::int32_t                 explicitMessageId) -> nlohmann::json {
+    const std::int32_t messageId =
+            (explicitMessageId != 0) ? explicitMessageId : (idStore != nullptr ? idStore->internMessageRecord(rec) : 0);
+    const auto obSegs =
+            toOb11Segments(rec.segments, rec.quote, mediaOpts, idStore, rec.chatType, rec.peerUid, rec.groupId);
     const auto rawCq  = formatCqString(obSegs);
     const bool isGrp  = (rec.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Group));
     const bool isTemp = (rec.chatType == static_cast<std::int32_t>(CloverNT::Nt::ChatType::Temp)) ||
@@ -587,8 +633,8 @@ auto formatOb11MessageRecord(const CloverNT::Nt::MessageRecord& rec,
             {"self_id", selfId},
             {"message_type", isGrp ? "group" : "private"},
             {"sub_type", std::move(subType)},
-            {"message_id", rec.messageId},
-            {"real_id", rec.messageId},
+            {"message_id", messageId},
+            {"real_id", messageId},
             {"real_seq", std::to_string(rec.msgSeq)},
             {"message_seq", rec.msgSeq},
             {"user_id", rec.senderUin},
@@ -615,10 +661,11 @@ auto formatOb11MessageRecord(const CloverNT::Nt::MessageRecord& rec,
 
 auto formatOb11ForwardMessages(const std::span<const CloverNT::Nt::ForwardMessageItem> items,
                                const bool                                              arrayFormat,
-                               const MediaFormatOptions&                               mediaOpts) -> nlohmann::json {
+                               const MediaFormatOptions&                               mediaOpts,
+                               MessageIdStore* const                                   idStore) -> nlohmann::json {
     nlohmann::json messages = nlohmann::json::array();
     for (const auto& item: items) {
-        const auto obSegs = toOb11Segments(item.segments, std::nullopt, mediaOpts);
+        const auto obSegs = toOb11Segments(item.segments, std::nullopt, mediaOpts, idStore);
         const auto rawCq  = formatCqString(obSegs);
         messages.push_back(nlohmann::json{
                 {"type", "node"},
